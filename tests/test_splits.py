@@ -49,3 +49,10 @@ def test_leakage_detection_raises() -> None:
     )
     with pytest.raises(AssertionError, match="Fuite"):
         assert_no_patient_leakage(df_bad)
+
+
+def test_committed_splits_csv_has_no_leakage() -> None:
+    splits_path = Path("data/metadata/splits.csv")
+    assert splits_path.exists(), "data/metadata/splits.csv doit être présent et figé."
+    df = pd.read_csv(splits_path)
+    assert_no_patient_leakage(df, expected_counts={"train": 17, "val": 3, "test": 5})

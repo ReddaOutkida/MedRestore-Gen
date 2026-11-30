@@ -31,9 +31,9 @@ noise_simulation:
   doses:
     moderate:
       name: "moderate"
-      I0: 1.0e5                # À calibrer empiriquement en Phase 1
+      I0: 3.0e4                # Calibré préliminairement (~34-36 dB sur fantôme) ; à confirmer sur 2 coupes LIDC train
     low:
       name: "low"
-      I0: 2.0e4                # À calibrer empiriquement en Phase 1
+      I0: 5.0e3                # Calibré préliminairement (~28 dB sur fantôme) ; à confirmer sur 2 coupes LIDC train
   seed: 42
   clean_target: "fbp_noiseless" # Référence = FBP du sinogramme sans bruit (règle Fiche 04)
