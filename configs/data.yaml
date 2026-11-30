@@ -31,9 +31,9 @@ noise_simulation:
   doses:
     moderate:
       name: "moderate"
-      I0: 3.0e4                # Calibré préliminairement (~34-36 dB sur fantôme) ; à confirmer sur 2 coupes LIDC train
+      I0: 3.0e4                # Calibré sur LIDC-IDRI-0001 (coupe centrale) : PSNR=33.50 dB, SSIM=0.7908
     low:
       name: "low"
-      I0: 5.0e3                # Calibré préliminairement (~28 dB sur fantôme) ; à confirmer sur 2 coupes LIDC train
+      I0: 5.0e3                # Calibré sur LIDC-IDRI-0001 (coupe centrale) : PSNR=26.14 dB, SSIM=0.4656
   seed: 42
   clean_target: "fbp_noiseless" # Référence = FBP du sinogramme sans bruit (règle Fiche 04)

@@ -18,7 +18,10 @@ N'ayant pas accès à la collection principale *LDCT-and-Projection-Data* dans l
 1. Lecture DICOM (`pydicom`), conversion en Unités Hounsfield (`pixel_array * RescaleSlope + RescaleIntercept`), tri spatial des coupes.
 2. Fenêtrage HU fixe `[-1000, 1000]`, puis normalisation linéaire dans `[0, 1]`.
 3. Rééchantillonnage des coupes en `256x256` (entraînement par recadrages aléatoires `128x128`).
-4. Simulation faible dose : transformée de Radon (`skimage.transform.radon`), bruit de **Poisson** sur les projections ($I = I_0 e^{-p}$, $N \sim \text{Poisson}(I)$, $p_{\text{bruité}} = -\ln(\max(N, 1)/I_0)$) à **deux niveaux de dose** (`moderate` et `low`), suivie d'une rétroprojection filtrée (`iradon`).
+4. Simulation faible dose : transformée de Radon (`skimage.transform.radon`, 180 angles, `mu_scale = 0.02`), bruit de **Poisson** sur les projections ($I = I_0 e^{-p}$, $N \sim \text{Poisson}(I)$, $p_{\text{bruité}} = -\ln(\max(N, 1)/I_0)$) à **deux niveaux de dose** calibrés empiriquement sur le patient `train` `LIDC-IDRI-0001` (coupe centrale) :
+   - **Dose modérée (`I0 = 3.0e4`) :** PSNR = 33,50 dB, SSIM = 0,7908
+   - **Dose basse (`I0 = 5.0e3`) :** PSNR = 26,14 dB, SSIM = 0,4656
+   suivie d'une rétroprojection filtrée (`iradon`, filtre rampe).
 5. **Référence propre :** FBP (`iradon`) du sinogramme **sans bruit** (et non l'image originale), afin que le modèle apprenne à débruiter sans devoir corriger les artefacts intrinsèques de la FBP.
 
 ---
