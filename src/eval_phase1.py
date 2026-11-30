@@ -20,6 +20,7 @@ def evaluate_phase1(
     config_path: str | Path,
     checkpoint_path: str | Path | None = None,
     output_dir: str | Path = "outputs/phase1",
+    cache_dir_override: str | None = None,
 ) -> pd.DataFrame:
     with open(config_path, "r", encoding="utf-8") as f:
         cfg = yaml.safe_load(f)
@@ -27,7 +28,8 @@ def evaluate_phase1(
     out_dir = Path(output_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    val_dir = Path(cfg["data"]["cache_dir"]) / "val"
+    cache_dir = cache_dir_override if cache_dir_override is not None else cfg["data"]["cache_dir"]
+    val_dir = Path(cache_dir) / "val"
     npz_files = sorted(val_dir.glob("*.npz"))
     if not npz_files:
         raise FileNotFoundError(f"Aucun fichier .npz dans {val_dir}")
@@ -120,16 +122,44 @@ def evaluate_phase1(
         fig.savefig(out_dir / "phase1_comparison_2doses.png", dpi=150)
         plt.close(fig)
 
+    if checkpoint_path is not None:
+        hist_path = Path(checkpoint_path).parent / "history.json"
+        if hist_path.exists():
+            import json
+            with open(hist_path, "r", encoding="utf-8") as f:
+                hist = json.load(f)
+            if hist:
+                ep = [h["epoch"] for h in hist]
+                tr_l1 = [h["train_l1"] for h in hist]
+                va_l1 = [h["val_l1"] for h in hist]
+                fig, ax = plt.subplots(figsize=(6, 4))
+                ax.plot(ep, tr_l1, label="Train L1")
+                ax.plot(ep, va_l1, label="Val L1")
+                ax.set_xlabel("Époque")
+                ax.set_ylabel("Perte L1")
+                ax.set_title("Courbe d'apprentissage U-Net L1")
+                ax.legend()
+                ax.grid(True, alpha=0.3)
+                plt.tight_layout()
+                fig.savefig(out_dir / "unet_l1_loss_curve.png", dpi=150)
+                plt.close(fig)
+
     return df
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Évaluation Phase 1 sur validation.")
     parser.add_argument("--config", default="configs/train_unet_l1.yaml")
+    parser.add_argument("--cache-dir", default=None)
     parser.add_argument("--checkpoint", default="checkpoints/unet_l1/seed_42/best.pt")
     parser.add_argument("--output-dir", default="outputs/phase1")
     args = parser.parse_args()
-    evaluate_phase1(args.config, args.checkpoint, args.output_dir)
+    evaluate_phase1(
+        args.config,
+        args.checkpoint,
+        args.output_dir,
+        cache_dir_override=args.cache_dir,
+    )
 
 
 if __name__ == "__main__":

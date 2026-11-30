@@ -84,7 +84,12 @@ def save_checkpoint(
     )
 
 
-def train(config_path: str | Path, fast_dev_run: bool = False, seed_override: int | None = None) -> None:
+def train(
+    config_path: str | Path,
+    fast_dev_run: bool = False,
+    seed_override: int | None = None,
+    cache_dir_override: str | None = None,
+) -> None:
     with open(config_path, "r", encoding="utf-8") as f:
         cfg = yaml.safe_load(f)
 
@@ -97,8 +102,9 @@ def train(config_path: str | Path, fast_dev_run: bool = False, seed_override: in
     epochs = int(dev_cfg.get("epochs", 1)) if use_dev else int(cfg["training"]["epochs"])
 
     data_cfg = cfg["data"]
+    cache_dir = cache_dir_override if cache_dir_override is not None else data_cfg["cache_dir"]
     train_ds = CTDenoisingDataset(
-        cache_dir=data_cfg["cache_dir"],
+        cache_dir=cache_dir,
         split="train",
         dose_levels=data_cfg["dose_levels"],
         patch_size=int(data_cfg["patch_size"]),
@@ -107,7 +113,7 @@ def train(config_path: str | Path, fast_dev_run: bool = False, seed_override: in
         seed=seed,
     )
     val_ds = CTDenoisingDataset(
-        cache_dir=data_cfg["cache_dir"],
+        cache_dir=cache_dir,
         split="val",
         dose_levels=data_cfg["dose_levels"],
         patch_size=int(data_cfg["patch_size"]),
@@ -239,10 +245,16 @@ def train(config_path: str | Path, fast_dev_run: bool = False, seed_override: in
 def main() -> None:
     parser = argparse.ArgumentParser(description="Entraîner le U-Net L1 (référence non générative).")
     parser.add_argument("--config", default="configs/train_unet_l1.yaml")
+    parser.add_argument("--cache-dir", default=None)
     parser.add_argument("--fast-dev-run", action="store_true")
     parser.add_argument("--seed", type=int, default=None)
     args = parser.parse_args()
-    train(args.config, fast_dev_run=args.fast_dev_run, seed_override=args.seed)
+    train(
+        args.config,
+        fast_dev_run=args.fast_dev_run,
+        seed_override=args.seed,
+        cache_dir_override=args.cache_dir,
+    )
 
 
 if __name__ == "__main__":
