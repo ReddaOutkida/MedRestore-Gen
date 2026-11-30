@@ -1,0 +1,34 @@
+# Configuration de l'entraînement U-Net L1 (référence non générative, Phase 1)
+experiment_name: "unet_l1_baseline"
+seed: 42
+
+data:
+  splits_csv: "data/metadata/splits.csv"
+  cache_dir: "data/cache"
+  patch_size: 128
+  dose_levels: ["moderate", "low"]  # Entraînement multi-doses ou par dose selon protocole
+
+model:
+  # Architecture U-Net partagée avec les modèles de diffusion (Phases 2 & 3)
+  in_channels: 1
+  out_channels: 1
+  base_channels: 64
+  channel_mults: [1, 2, 4]
+  num_res_blocks: 2
+  dropout: 0.0
+
+training:
+  epochs: 50
+  batch_size: 16
+  lr: 2.0e-4
+  weight_decay: 1.0e-4
+  amp: true                    # Précision mixte (recommandée sur Kaggle)
+  num_workers: 2
+  checkpoint_every_minutes: 30 # Sauvegarde régulière contre les interruptions Kaggle
+  checkpoint_dir: "checkpoints/unet_l1"
+  resume: true                 # Reprise automatique depuis le dernier checkpoint
+
+fast_dev_run:
+  enabled: false               # Passer à true pour le test rapide (2 patients, 1 epoch)
+  num_patients: 2
+  epochs: 1

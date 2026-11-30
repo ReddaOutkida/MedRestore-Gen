@@ -1,0 +1,39 @@
+# Configuration des données et de la simulation faible dose (Phase 1)
+dataset:
+  name: "LIDC-IDRI"
+  source: "NCI Imaging Data Commons (idc-index)"
+  fallback_note: "Repli autorisé par la Fiche 04 (pas d'accès à LDCT-and-Projection-Data)."
+  num_patients: 25
+
+splits:
+  train: 17
+  val: 3
+  test: 5
+  seed: 42
+  patients_csv: "data/metadata/patients_selectionnes.csv"
+  splits_csv: "data/metadata/splits.csv"
+
+preprocessing:
+  hu_min: -1000.0
+  hu_max: 1000.0
+  norm_range: [0.0, 1.0]       # Normalisation après fenêtrage HU : [0, 1]
+  image_size: 256              # Rééchantillonnage des coupes en 256x256
+  patch_size: 128              # Recadrages aléatoires 128x128 pour l'entraînement
+  slices_per_patient_min: 30
+  slices_per_patient_max: 40
+  min_tissue_fraction: 0.15    # Fraction minimale de pixels > -900 HU pour retenir une coupe utile
+
+noise_simulation:
+  # Modèle physique simplifié : mu = img_01 * mu_scale
+  # Angles Radon : 360 (ou 180 si trop lent sur CPU)
+  num_angles: 180
+  mu_scale: 0.02               # Échelle d'atténuation par pixel (calibrée en Phase 1)
+  doses:
+    moderate:
+      name: "moderate"
+      I0: 1.0e5                # À calibrer empiriquement en Phase 1
+    low:
+      name: "low"
+      I0: 2.0e4                # À calibrer empiriquement en Phase 1
+  seed: 42
+  clean_target: "fbp_noiseless" # Référence = FBP du sinogramme sans bruit (règle Fiche 04)
