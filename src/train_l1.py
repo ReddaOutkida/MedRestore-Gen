@@ -160,7 +160,11 @@ def train(
     scaler = torch.amp.GradScaler("cuda", enabled=use_amp)
     l1_loss = nn.L1Loss()
 
-    ckpt_dir = Path(tr_cfg["checkpoint_dir"]) / f"seed_{seed}"
+    ckpt_dir = (
+        Path("checkpoints/fast_dev_run")
+        if use_dev
+        else Path(tr_cfg["checkpoint_dir"]) / f"seed_{seed}"
+    )
     last_ckpt = ckpt_dir / "last.pt"
     best_ckpt = ckpt_dir / "best.pt"
 
