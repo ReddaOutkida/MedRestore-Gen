@@ -117,6 +117,6 @@ def test_dataset_and_l1_smoke_run(tmp_path) -> None:
         yaml.safe_dump(cfg, f)
 
     train(cfg_path, fast_dev_run=True)
-    assert (tmp_path / "ckpt" / "seed_42" / "best.pt").exists()
-    assert (tmp_path / "ckpt" / "seed_42" / "history.json").exists()
+    assert (tmp_path / "ckpt" / "fast_dev_run" / "best.pt").exists()
+    assert (tmp_path / "ckpt" / "fast_dev_run" / "history.json").exists()
 

@@ -161,7 +161,7 @@ def train(
     l1_loss = nn.L1Loss()
 
     ckpt_dir = (
-        Path("checkpoints/fast_dev_run")
+        Path(tr_cfg["checkpoint_dir"]) / "fast_dev_run"
         if use_dev
         else Path(tr_cfg["checkpoint_dir"]) / f"seed_{seed}"
     )
