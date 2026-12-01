@@ -84,6 +84,7 @@
 La réduction de la dose d'irradiation en tomodensitométrie (CT) accroît le bruit quantique dans les images reconstruites, ce qui dégrade la lisibilité des structures anatomiques fines. Ce rapport présente le cadrage scientifique, le protocole expérimental et l'état d'avancement à l'issue de la Phase~1 du projet \textit{MedRestore Gen}, consacré au débruitage de coupes CT par modèles de diffusion conditionnelle et résiduelle. À la suite d'une contrainte d'accès sur la collection clinique de référence, le jeu de données libre LIDC-IDRI est retenu comme repli autorisé, avec une sélection reproductible de 25~patients partitionnés strictement au niveau patient (17~entraînement, 3~validation, 5~test maintenus isolés) et une simulation physique du bruit de Poisson dans le domaine des projections de Radon à deux niveaux de dose calibrés. La Phase~1 a permis d'établir l'infrastructure logicielle modulaire, la validation automatique anti-fuite, la mise en cache des paires prétraitées, ainsi que deux références non génératives~: un filtre classique \textit{Non-Local Means} (NLM) et un U-Net à régression directe ($L_1$) partageant l'architecture destinée aux modèles de diffusion ultérieurs. Sur l'ensemble de validation, le U-Net~$L_1$ améliore le PSNR de $+8{,}77$~dB à dose modérée et de $+12{,}89$~dB à dose basse par rapport aux images bruitées, tout en exhibant un lissage visuel des détails pulmonaires fins qui motive l'étude des modèles de diffusion dans les phases suivantes.
 \end{abstract}
 
+\clearpage
 \tableofcontents
 \listoffigures
 \listoftables
