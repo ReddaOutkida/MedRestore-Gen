@@ -3,10 +3,10 @@
 import numpy as np
 import torch
 
-from src.baselines.classical_filter import denoise_nlm
+from src.baselines.classical_filter import denoise_nlm, tune_nlm_h_factor
 from src.data.dicom_utils import preprocess_slice, select_useful_slices, window_and_normalize_hu
 from src.data.noise_sim import simulate_low_dose_pair
-from src.metrics.image_metrics import compute_psnr_ssim
+from src.metrics.image_metrics import compute_body_mask, compute_metrics_with_body_mask, compute_psnr_ssim
 from src.models.unet import SharedUNet
 
 
@@ -50,6 +50,17 @@ def test_noise_sim_and_nlm_and_metrics() -> None:
 
     nlm_out = denoise_nlm(noisy_dict["low"])
     assert nlm_out.shape == (128, 128)
+
+    mask = compute_body_mask(clean_fbp)
+    assert mask.shape == (128, 128) and mask.dtype == bool
+    assert 0.1 < mask.mean() < 0.8
+
+    m = compute_metrics_with_body_mask(nlm_out, clean_fbp, body_mask=mask)
+    assert set(m.keys()) == {"psnr_full", "ssim_full", "psnr_body", "ssim_body"}
+
+    best_h, logs = tune_nlm_h_factor({"low": [(noisy_dict["low"], clean_fbp)]}, h_grid=(0.8, 1.5))
+    assert best_h["low"] in (0.8, 1.5)
+    assert len(logs) == 2
 
 
 def test_shared_unet_shapes_l1_and_ddpm() -> None:
