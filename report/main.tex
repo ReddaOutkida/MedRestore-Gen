@@ -1,0 +1,103 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[french]{babel}
+\usepackage[margin=2.5cm]{geometry}
+\usepackage{setspace}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{caption}
+\usepackage{placeins}
+\usepackage{xcolor}
+\usepackage{enumitem}
+\usepackage{fancyhdr}
+\usepackage{hyperref}
+
+\definecolor{emsigreen}{RGB}{0,102,82}
+\definecolor{linkblue}{RGB}{24,74,124}
+
+\hypersetup{
+    colorlinks=true,
+    linkcolor=linkblue,
+    citecolor=linkblue,
+    urlcolor=linkblue,
+    pdftitle={MedRestore Gen : Débruitage de coupes CT par diffusion résiduelle conditionnelle},
+    pdfauthor={ETTAOUSSI Nouhaila, OUTKIDA Redda},
+    pdfsubject={Rapport d'avancement Phase 1 - Module IA générative visuelle},
+    pdfcreator={},
+    pdfproducer={}
+}
+
+\setlength{\headheight}{14pt}
+\onehalfspacing
+
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[L]{\small\textit{MedRestore Gen --- Rapport d'avancement Phase 1}}
+\fancyhead[R]{\small\thepage}
+\renewcommand{\headrulewidth}{0.4pt}
+
+\title{MedRestore Gen : Débruitage de coupes CT par diffusion résiduelle conditionnelle}
+\author{ETTAOUSSI Nouhaila \and OUTKIDA Redda}
+\date{}
+
+\begin{document}
+
+\begin{titlepage}
+    \thispagestyle{empty}
+    \centering
+    \vspace*{0.4cm}
+    \includegraphics[width=5cm]{figures/emsi.png}\par
+    \vspace{0.8cm}
+    {\Large\textbf{École Marocaine des Sciences de l'Ingénieur (EMSI)}}\par
+    \vspace{0.3cm}
+    {\large Master 1 Intelligence Artificielle}\par
+    {\normalsize Module : IA générative visuelle}\par
+    \vspace{1.8cm}
+
+    \rule{\linewidth}{0.8pt}\par
+    \vspace{0.6cm}
+    {\LARGE\bfseries MedRestore Gen : Débruitage de coupes CT par diffusion résiduelle conditionnelle\par}
+    \vspace{0.4cm}
+    {\Large\color{emsigreen} Rapport d'avancement : Phase 1\par}
+    \vspace{0.6cm}
+    \rule{\linewidth}{0.8pt}\par
+
+    \vfill
+    \begin{flushleft}
+        \large
+        \textbf{Réalisé par :}\\
+        \hspace*{0.8cm} ETTAOUSSI Nouhaila\\
+        \hspace*{0.8cm} OUTKIDA Redda\\[0.8cm]
+        \textbf{Encadré par :}\\
+        \hspace*{0.8cm} Mme Oumayma OUEDRHIRI
+    \end{flushleft}
+    \vspace*{1.0cm}
+\end{titlepage}
+
+\clearpage
+\thispagestyle{fancy}
+\begin{abstract}
+La réduction de la dose d'irradiation en tomodensitométrie (CT) accroît le bruit quantique dans les images reconstruites, ce qui dégrade la lisibilité des structures anatomiques fines. Ce rapport présente le cadrage scientifique, le protocole expérimental et l'état d'avancement à l'issue de la Phase~1 du projet \textit{MedRestore Gen}, consacré au débruitage de coupes CT par modèles de diffusion conditionnelle et résiduelle. À la suite d'une contrainte d'accès sur la collection clinique de référence, le jeu de données libre LIDC-IDRI est retenu comme repli autorisé, avec une sélection reproductible de 25~patients partitionnés strictement au niveau patient (17~entraînement, 3~validation, 5~test maintenus isolés) et une simulation physique du bruit de Poisson dans le domaine des projections de Radon à deux niveaux de dose calibrés. La Phase~1 a permis d'établir l'infrastructure logicielle modulaire, la validation automatique anti-fuite, la mise en cache des paires prétraitées, ainsi que deux références non génératives~: un filtre classique \textit{Non-Local Means} (NLM) et un U-Net à régression directe ($L_1$) partageant l'architecture destinée aux modèles de diffusion ultérieurs. Sur l'ensemble de validation, le U-Net~$L_1$ améliore le PSNR de $+8{,}77$~dB à dose modérée et de $+12{,}89$~dB à dose basse par rapport aux images bruitées, tout en exhibant un lissage visuel des détails pulmonaires fins qui motive l'étude des modèles de diffusion dans les phases suivantes.
+\end{abstract}
+
+\tableofcontents
+\listoffigures
+\listoftables
+\clearpage
+
+\input{sections/01_introduction}
+\input{sections/02_projet}
+\input{sections/03_methodologie}
+\input{sections/04_phase1}
+\input{sections/05_suite}
+\input{sections/06_conclusion}
+
+\FloatBarrier
+\bibliographystyle{plain}
+\bibliography{refs}
+
+\end{document}

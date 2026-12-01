@@ -1,0 +1,24 @@
+\section{Suite du travail}
+\label{sec-suite}
+
+Les travaux restants s'organisent en deux phases successives, décrites ci-dessous comme travail à venir. Aucun entraînement génératif ni aucune évaluation sur le jeu de test n'ont encore été réalisés.
+
+\subsection{Phase 2 : Diffusion conditionnelle (A), diffusion résiduelle (B) et étude DDIM}
+\label{subsec-phase2}
+
+La Phase~2 portera sur l'implémentation, l'entraînement depuis zéro et l'analyse préliminaire des deux premières configurations génératives sur les partitions d'entraînement et de validation uniquement~:
+\begin{itemize}[leftmargin=0.8cm]
+    \item \textbf{Implémentation de (A) et (B) :} construction du module DDPM conditionnel (prédiction du bruit $\varepsilon$ conditionnée par $y$) et de sa variante résiduelle (modélisation de la correction $x - y$), en réutilisant strictement le même réseau \texttt{SharedUNet} (avec 2~canaux d'entrée $[x_t, y]$) et le même budget d'entraînement que le U-Net~$L_1$ afin d'assurer l'équité de la comparaison. Le choix du calendrier de bruitage (linéaire ou cosinus) et du nombre de pas d'entraînement $T$ sera justifié explicitement.
+    \item \textbf{Étude d'échantillonnage DDIM :} analyse systématique du compromis entre la qualité de restauration (PSNR, SSIM) et le temps d'inférence par coupe sur l'ensemble de validation en faisant varier le nombre de pas DDIM dans $\{10, 25, 50, 100\}$.
+    \item \textbf{Comparaison préliminaire et point de contrôle :} confrontation de~(A) et~(B) au filtre classique et au U-Net~$L_1$ sur la validation. Ce jalon permettra de vérifier la \textbf{règle de repli}~: si le DDPM conditionnel de référence~(A) ne produit pas d'échantillons exploitables à l'issue de la Phase~2, la résolution spatiale sera réduite (par exemple à 64~pixels) en accord avec l'encadrante plutôt que de prolonger l'entraînement.
+\end{itemize}
+
+\subsection{Phase 3 : Contrainte de contours (C), évaluation complète sur le test et rendu final}
+\label{subsec-phase3}
+
+La Phase~3 sera consacrée au perfectionnement structurel et à l'évaluation finale indépendante~:
+\begin{itemize}[leftmargin=0.8cm]
+    \item \textbf{Variante (C) et mini-ablation de $\lambda$ :} intégration de la contrainte de préservation des gradients de Sobel dans la formulation résiduelle, avec évaluation comparative de 3 ou 4~valeurs de pondération $\lambda$ sur la partition de validation afin de sélectionner le meilleur compromis fidélité / préservation des contours.
+    \item \textbf{Évaluation finale sur le jeu de test (5~patients) :} déverrouillage unique de la partition de test aux deux niveaux de dose pour comparer l'ensemble des configurations (coupes bruitées, référence classique, U-Net~$L_1$, A, B et C). Les métriques couvriront le PSNR, le SSIM, l'erreur de contours, le \textbf{taux de faux contours} mesuré par un détecteur distinct de Sobel (tel que Canny, avec seuils et tolérance $d$ fixés sur la validation), les cartes de variance sur au moins 8~échantillons de diffusion par coupe, le temps d'inférence par coupe, ainsi que des intervalles de confiance à 95\,\% calculés par \textit{bootstrap} au niveau patient.
+    \item \textbf{Analyse qualitative et rédaction finale :} examen des cartes d'erreur, présentation d'exemples réussis et de cas d'échec (sous-lissage ou hallucinations résiduelles), finalisation de la fiche de données (\textit{data card}) et rédaction de l'article scientifique et du support de soutenance. En cas de contrainte temporelle, la priorité restera donnée à l'aboutissement rigoureux de~(A), de~(B) et des références, la variante~(C) pouvant être présentée comme travail partiel analysé.
+\end{itemize}

@@ -1,0 +1,139 @@
+\section{Méthodologie et protocole expérimental}
+\label{sec-methodologie}
+
+\subsection{Modèle de dégradation et choix de la référence propre}
+\label{subsec-bruit}
+
+Afin de simuler une acquisition CT à faible dose de manière plus réaliste qu'un simple bruit gaussien additif dans le domaine image, la dégradation est opérée dans l'espace des projections via la transformée de Radon et la rétroprojection filtrée (FBP). Soit $x_{\text{norm}} \in [0, 1]^{H \times W}$ une coupe CT prétraitée issue du fenêtrage en unités Hounsfield (HU). La transformée de Radon modélise l'intégrale curviligne des coefficients d'atténuation linéaire le long de rayons traversant l'objet sous différents angles. L'image normalisée est d'abord convertie en une carte d'atténuation $\mu = \mu_{\text{scale}} \cdot x_{\text{norm}}$, où $\mu_{\text{scale}}$ ajuste l'amplitude des projections à une échelle physique réaliste sur la grille discrète. La transformée de Radon discrète $\mathcal{R}$ selon $N_\theta$ angles répartis uniformément sur $[0^\circ, 180^\circ)$ produit le sinogramme sans bruit~:
+\begin{equation}
+    p = \mathcal{R}(\mu).
+    \label{eq-radon}
+\end{equation}
+
+Selon la loi d'atténuation de Beer--Lambert, pour un flux incident moyen de $I_0$ photons par rayon détecté, le nombre moyen de photons transmis après traversée des tissus vaut $I = I_0 \exp(-\max(p, 0))$. Le bruit quantique d'acquisition est modélisé par un tirage aléatoire de Poisson indépendant sur chaque élément du sinogramme, suivi de l'inversion logarithmique permettant de revenir à l'atténuation intégrée~:
+\begin{equation}
+    N \sim \text{Poisson}\!\left(I_0 \exp(-\max(p, 0))\right), \qquad \tilde{p} = -\ln\!\left(\frac{\max(N, 1)}{I_0}\right),
+    \label{eq-poisson}
+\end{equation}
+où l'écrêtage $\max(N, 1)$ garantit la stabilité numérique du logarithme lorsque le comptage aléatoire de photons est nul. La coupe bruitée $y$ est finalement reconstruite dans le domaine spatial par rétroprojection filtrée ($\mathcal{R}^{-1}_{\text{FBP}}$, filtre rampe) puis ramenée dans l'intervalle normalisé $[0, 1]$~:
+\begin{equation}
+    y = \text{clip}_{[0,1]}\!\left(\frac{\mathcal{R}^{-1}_{\text{FBP}}(\tilde{p})}{\mu_{\text{scale}}}\right).
+    \label{eq-fbp-noisy}
+\end{equation}
+
+Un choix méthodologique central du protocole concerne la définition de la coupe de référence « propre » $x$. Plutôt que d'utiliser directement l'image DICOM prétraitée $x_{\text{norm}}$, la cible propre est définie comme la FBP du sinogramme \textit{sans bruit}~:
+\begin{equation}
+    x = \text{clip}_{[0,1]}\!\left(\frac{\mathcal{R}^{-1}_{\text{FBP}}(p)}{\mu_{\text{scale}}}\right).
+    \label{eq-fbp-clean}
+\end{equation}
+Ce choix évite que le réseau de neurones ne consacre une partie de sa capacité à compenser les légers artefacts géométriques de discrétisation intrinsèques à l'opérateur FBP (liés notamment au nombre fini d'angles de projection et à l'interpolation numérique), et garantit que l'apprentissage porte exclusivement sur l'élimination du bruit de Poisson. Au moins deux valeurs distinctes de $I_0$ sont simulées afin d'évaluer les modèles sous deux régimes de dégradation clairement différenciés (dose modérée et dose basse).
+
+\subsection{Références non génératives et architecture U-Net partagée}
+\label{subsec-unet-partage}
+
+Deux méthodes non génératives servent de points de comparaison~:
+\begin{enumerate}[leftmargin=0.8cm]
+    \item \textbf{Filtre classique \textit{Non-Local Means} (NLM)~\cite{buades2005nlm} :} chaque pixel est restauré comme une moyenne pondérée de pixels situés dans une fenêtre de recherche, dont les poids dépendent de la similarité euclidienne entre patchs locaux. La force du filtrage est contrôlée par un paramètre de lissage $h = h_{\text{factor}} \cdot \hat{\sigma}$, où $\hat{\sigma}$ désigne une estimation robuste de l'écart-type du bruit.
+    \item \textbf{U-Net de régression directe ($L_1$) :} un réseau entièrement convolutionnel entraîné directement à prédire la coupe propre $\hat{x} = f_\theta(y)$ en minimisant la perte absolue moyenne $\mathcal{L}_{L_1}(\theta) = \mathbb{E}_{x,y}\!\left[\|f_\theta(y) - x\|_1\right]$. Cette référence isole rigoureusement l'apport du processus génératif par rapport à l'architecture convolutionnelle seule.
+\end{enumerate}
+
+Pour que la comparaison entre la régression $L_1$ et les variantes génératives reste équitable, toutes les approches neuronales reposent sur une architecture unique, \texttt{SharedUNet}, implémentée dans \texttt{src/models/unet.py} et entraînée \textbf{depuis zéro}. Inspirée de l'architecture U-Net~\cite{ronneberger2015unet} adaptée à la diffusion~\cite{ho2020ddpm}, celle-ci comprend un encodeur et un décodeur symétriques à 4~niveaux de résolution avec une largeur de base $C = 64$ canaux et des multiplicateurs $(1, 2, 4, 4)$. Chaque niveau intègre 2~blocs résiduels (\textit{GroupNorm}, activation \textit{SiLU}, convolutions $3 \times 3$ et connexion résiduelle de saut). Les transitions spatiales s'effectuent par convolution à pas de~2 à l'encodeur et suréchantillonnage par plus proche voisin suivi d'une convolution $3 \times 3$ au décodeur. Le goulot d'étranglement inclut un module d'auto-attention spatiale multi-têtes ($4$~têtes) s'appuyant sur \texttt{scaled\_dot\_product\_attention}, ce qui rend le réseau entièrement convolutionnel et agnostique à la taille spatiale~: l'entraînement s'opère sur des patchs aléatoires $128 \times 128$ (goulot $16 \times 16$), tandis que l'inférence traite directement les coupes entières $256 \times 256$ (goulot $32 \times 32$). L'encodage sinusoïdal du pas de diffusion $t$ est projeté dans chaque bloc résiduel (fixé à $t = 0$ en mode régression $L_1$). Seule la couche de convolution d'entrée diffère entre le U-Net~$L_1$ ($1$~canal pour l'image bruitée~$y$) et les modèles de diffusion ($2$~canaux pour la concaténation $[x_t, y]$). Le tableau~\ref{tab-unet-arch} récapitule les spécifications exactes de cette architecture partagée.
+
+\begin{table}[htbp]
+    \centering
+    \caption{Spécifications de l'architecture partagée \texttt{SharedUNet} (\texttt{src/models/unet.py} et \texttt{configs/train\_unet\_l1.yaml}).}
+    \label{tab-unet-arch}
+    \begin{tabular}{ll}
+        \toprule
+        \textbf{Composant} & \textbf{Configuration retenue} \\
+        \midrule
+        Canaux d'entrée / sortie & $1 \to 1$ (U-Net $L_1$) ; $2 \to 1$ (DDPM $[x_t, y]$ ou $[r_t, y]$) \\
+        Niveaux et largeurs de canaux & 4 niveaux : $64 \to 128 \to 256 \to 256$ (\texttt{base\_channels=64}, mult. $(1,2,4,4)$) \\
+        Blocs par niveau & 2 blocs résiduels (\textit{GroupNorm}, \textit{SiLU}, Conv $3 \times 3$) \\
+        Conditionnement temporel & Encodage sinusoïdal + MLP projeté dans chaque bloc résiduel \\
+        Goulot d'étranglement & \texttt{ResBlock} + \texttt{SelfAttention2d} (4 têtes) + \texttt{ResBlock} \\
+        Résolution entraînement / inférence & Patchs $128 \times 128$ (goulot $16 \times 16$) / Coupes $256 \times 256$ (goulot $32 \times 32$) \\
+        \bottomrule
+    \end{tabular}
+\end{table}
+
+\subsection{Formulations par diffusion conditionnelle et résiduelle (A, B, C)}
+\label{subsec-diffusion}
+
+Les trois configurations génératives qui seront implémentées et comparées en Phases~2 et~3 étendent le cadre DDPM~\cite{ho2020ddpm} au débruitage conditionnel, en s'appuyant également sur les principes du raffinement itératif conditionnel~\cite{saharia2023sr3}.
+
+\paragraph{Configuration (A) : DDPM conditionnel standard.}
+Le processus direct définit une chaîne de Markov de longueur $T$ qui ajoute progressivement du bruit gaussien à l'image cible propre $x_0 = x$ selon un calendrier de variance $\{\beta_t\}_{t=1}^T$. Deux calendriers classiques seront envisagés en Phase~2~: le calendrier linéaire ($\beta_t$ croissant linéairement de $\beta_1$ à $\beta_T$) et le calendrier cosinus (défini directement sur $\bar{\alpha}_t$ pour ralentir la destruction de l'information basse fréquence en début de trajectoire). En posant $\alpha_t = 1 - \beta_t$ et $\bar{\alpha}_t = \prod_{s=1}^t \alpha_s$, l'état bruité à l'instant $t$ s'échantillonne directement en forme fermée~:
+\begin{equation}
+    x_t = \sqrt{\bar{\alpha}_t}\,x_0 + \sqrt{1 - \bar{\alpha}_t}\,\varepsilon, \qquad \varepsilon \sim \mathcal{N}(0, I).
+    \label{eq-ddpm-forward}
+\end{equation}
+Pour conditionner la génération sur la coupe faible dose $y$, cette dernière est concaténée selon l'axe des canaux à l'état courant $x_t$. Le réseau $\varepsilon_\theta(x_t, y, t)$ est entraîné depuis zéro à prédire le bruit ajouté $\varepsilon$ par minimisation de l'erreur quadratique moyenne~:
+\begin{equation}
+    \mathcal{L}_A(\theta) = \mathbb{E}_{x_0, y, t, \varepsilon}\!\left[\left\|\varepsilon - \varepsilon_\theta\!\left(\sqrt{\bar{\alpha}_t}\,x_0 + \sqrt{1 - \bar{\alpha}_t}\,\varepsilon,\, y,\, t\right)\right\|_2^2\right].
+    \label{eq-loss-a}
+\end{equation}
+L'inférence inverse part d'un bruit gaussien pur $x_T \sim \mathcal{N}(0, I)$ et débruite itérativement la coupe conditionnellement à~$y$ jusqu'à obtenir l'estimation $\hat{x}_0$.
+
+\paragraph{Configuration (B) : Diffusion résiduelle conditionnelle.}
+Dans le problème du débruitage CT, l'observation dégradée $y$ conserve déjà la géométrie anatomique globale et les basses fréquences de la cible $x_0$. Plutôt que de demander au générateur de reconstruire toute l'image depuis un bruit pur, la formulation résiduelle définit la variable à modéliser comme l'écart (le résidu) entre la coupe propre et la coupe dégradée~:
+\begin{equation}
+    r_0 = x_0 - y.
+    \label{eq-residual-def}
+\end{equation}
+Le processus direct diffuse alors ce résidu selon $r_t = \sqrt{\bar{\alpha}_t}\,r_0 + \sqrt{1 - \bar{\alpha}_t}\,\varepsilon$, avec $\varepsilon \sim \mathcal{N}(0, I)$. Le réseau reçoit la concaténation $[r_t, y]$ et apprend à estimer le bruit $\varepsilon$ (ou directement le résidu propre $\hat{r}_0$, dont la paramétrisation la plus stable sera vérifiée sur validation en Phase~2) via la perte quadratique~:
+\begin{equation}
+    \mathcal{L}_B(\theta) = \mathbb{E}_{r_0, y, t, \varepsilon}\!\left[\left\|\varepsilon - \varepsilon_\theta(r_t, y, t)\right\|_2^2\right],
+    \label{eq-loss-b}
+\end{equation}
+et l'image restaurée finale est reconstruite par addition directe~:
+\begin{equation}
+    \hat{x}_0 = y + \hat{r}_0 = y + \frac{r_t - \sqrt{1 - \bar{\alpha}_t}\,\varepsilon_\theta(r_t, y, t)}{\sqrt{\bar{\alpha}_t}}.
+    \label{eq-residual-rec}
+\end{equation}
+Cet ancrage additif sur $y$ restreint l'espace de recherche du modèle génératif aux hautes fréquences et à la correction du bruit, limitant ainsi les dérives structurelles globales.
+
+\paragraph{Configuration (C) : Formulation résiduelle avec contrainte de contours.}
+Afin de préserver les frontières anatomiques fines et de décourager l'apparition de faux contours, la variante~(C) ajoute à la perte de diffusion résiduelle un terme différentiable pénalisant l'écart entre les normes de gradient de la reconstruction estimée $\hat{x}_0$ (calculée à partir de la prédiction au pas $t$ via l'équation~\eqref{eq-residual-rec}) et celles de la référence $x_0$. Les gradients spatiaux sont extraits à l'aide des noyaux de Sobel horizontaux $S_x$ et verticaux $S_y$~:
+\begin{equation}
+    \mathcal{L}_C(\theta) = \mathcal{L}_B(\theta) + \lambda\,\mathbb{E}\!\left[\left\||\nabla_{\text{Sobel}} \hat{x}_0| - |\nabla_{\text{Sobel}} x_0|\right\|_1\right], \qquad |\nabla_{\text{Sobel}} I| = \sqrt{(S_x * I)^2 + (S_y * I)^2},
+    \label{eq-loss-c}
+\end{equation}
+où le coefficient de pondération $\lambda > 0$ sera calibré par une étude d'ablation sur la partition de validation uniquement.
+
+\paragraph{Accélération de l'échantillonnage par DDIM.}
+L'échantillonnage DDPM stochastique complet nécessite typiquement $T = 1000$ appels séquentiels au réseau par coupe, ce qui deviendrait prohibitif pour évaluer de multiples réalisations sur l'ensemble des coupes. L'échantillonnage DDIM (\textit{Denoising Diffusion Implicit Models})~\cite{song2021ddim} reformule le processus inverse sous forme non markovienne sur une sous-séquence de $S \ll T$ instants $\{\tau_1, \dots, \tau_S\}$. À partir de la prédiction $\hat{x}_0^{(\tau_k)}$ et du bruit prédit $\varepsilon_\theta$, l'étape déterministe ($\eta = 0$) s'écrit~:
+\begin{equation}
+    x_{\tau_{k-1}} = \sqrt{\bar{\alpha}_{\tau_{k-1}}}\,\hat{x}_0^{(\tau_k)} + \sqrt{1 - \bar{\alpha}_{\tau_{k-1}}}\,\varepsilon_\theta,
+    \label{eq-ddim-step}
+\end{equation}
+ce qui permet de diviser le coût d'inférence par un facteur $10$ à $100$ tout en conservant les mêmes poids entraînés. Le compromis entre qualité et temps d'inférence en fonction de $S \in \{10, 25, 50, 100\}$ sera caractérisé en Phase~2.
+
+\subsection{Protocole d'évaluation, ressources et gestion des risques}
+\label{subsec-eval-proto}
+
+L'évaluation complète de fin de projet, exécutée exclusivement sur les 5~patients de test maintenus isolés, combinera plusieurs indicateurs complémentaires~:
+\begin{itemize}[leftmargin=0.8cm]
+    \item \textbf{Fidélité globale :} PSNR et SSIM (avec \texttt{data\_range} $= 1{,}0$ sur les intensités normalisées dans $[0, 1]$).
+    \item \textbf{Fidélité structurelle et détection d'hallucinations :} erreur de contours et \textbf{taux de faux contours}, défini comme la proportion de pixels de contours détectés dans la sortie restaurée mais absents de la référence propre à une tolérance spatiale de $d$ pixels. Pour éviter toute \textbf{circularité d'évaluation}, le détecteur utilisé lors du test (par exemple l'algorithme de Canny, avec seuils et tolérance $d$ fixés sur la validation) sera strictement distinct des filtres de Sobel utilisés dans la perte de la variante~(C).
+    \item \textbf{Incertitude et coût d'inférence :} carte de variance pixel par pixel calculée sur au moins 8~échantillons de diffusion indépendants par coupe (en mode stochastique ou avec $\eta > 0$), ainsi que le temps moyen d'inférence par coupe.
+    \item \textbf{Validation statistique :} calcul d'intervalles de confiance à 95\,\% par \textit{bootstrap} au niveau du patient sur la métrique principale, sans conclure à un gain significatif si les intervalles se recouvrent largement. Conformément au protocole, une seule graine est acceptée pour les modèles de diffusion (et déclarée comme limite), tandis que le U-Net~$L_1$ pourra être évalué sur 3~graines si le quota GPU le permet.
+\end{itemize}
+
+Sur le plan des ressources, les calculs sont menés sur la plateforme Kaggle (GPU Tesla~T4, quota hebdomadaire limité d'environ 30~heures par compte, sessions susceptibles d'être interrompues). Les risques identifiés et les plans de repli associés sont résumés dans le tableau~\ref{tab-risques}.
+
+\begin{table}[htbp]
+    \centering
+    \caption{Principaux risques techniques identifiés et plans de repli associés.}
+    \label{tab-risques}
+    \begin{tabular}{p{4.6cm}p{9.4cm}}
+        \toprule
+        \textbf{Risque identifié} & \textbf{Mesure préventive ou plan de repli} \\
+        \midrule
+        Interruption des sessions Kaggle et limite de quota GPU & Précision mixte (AMP), \textit{checkpoints} automatiques toutes les 30~minutes, reprise sur \texttt{last.pt}, test rapide sur 2~patients avant tout lancement long, et échantillonnage DDIM. \\
+        Coût CPU élevé de la transformée de Radon et de la FBP & Utilisation de 180~angles, parallélisation multi-c\oe urs et mise en cache unique au format \texttt{.npz}. \\
+        Non-convergence du DDPM de référence~(A) en fin de Phase~2 & Application de la \textbf{règle de repli} de l'énoncé~: réduction de la résolution spatiale (par ex. à 64~pixels) en accord avec l'encadrante plutôt que prolongation de l'entraînement. \\
+        Manque de temps en Phase~3 pour l'ablation complète de~(C) & Priorité donnée à l'aboutissement rigoureux de~(A), de~(B) et des références, avec présentation de~(C) comme travail partiel analysé (autorisé par l'énoncé). \\
+        \bottomrule
+    \end{tabular}
+\end{table}

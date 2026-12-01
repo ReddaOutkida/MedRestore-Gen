@@ -1,0 +1,112 @@
+\section{Travaux réalisés et résultats de la Phase 1}
+\label{sec-phase1}
+
+\subsection{Dépôt logiciel, reproductibilité et test anti-fuite}
+\label{subsec-repo}
+
+L'ensemble du code a été structuré sous la forme d'un dépôt Git modulaire séparant la configuration (\texttt{configs/data.yaml}, \texttt{configs/train\_unet\_l1.yaml}), la gestion des données (\texttt{src/data/}), les modèles (\texttt{src/models/}), les références non génératives (\texttt{src/baselines/}), les métriques (\texttt{src/metrics/}) et les tests automatisés (\texttt{tests/}). Les cahiers d'exécution sur Kaggle se limitent à de l'orchestration légère clonant le dépôt et appelant les modules Python paramétrés en YAML.
+
+La reproductibilité est assurée par la fixation des graines aléatoires (PyTorch, NumPy et bibliothèque standard Python), la sauvegarde des métadonnées de cohorte dans \texttt{data/metadata/patients\_selectionnes.csv} et le verrouillage de la partition dans \texttt{data/metadata/splits.csv} (17~patients \texttt{train}, 3~\texttt{val}, 5~\texttt{test}, graine~42). La suite de tests unitaires \texttt{pytest} vérifie systématiquement~: (i)~l'absence totale de chevauchement de patients ou de séries entre partitions et le respect des effectifs attendus~; (ii)~l'invariance de la partition vis-à-vis de l'ordre des lignes du fichier d'entrée~; (iii)~les bornes du fenêtrage HU et la sélection de 30 à 40~coupes utiles~; (iv)~les dimensions d'entrée et de sortie de \texttt{SharedUNet} en modes $128 \times 128$ et $256 \times 256$ pour 1 ou 2~canaux~; et (v)~un test d'intégration complet sur données synthétiques exécutant une époque d'entraînement de \texttt{train\_l1.py}. L'ensemble des 9~tests unitaires passe avec succès.
+
+\subsection{Acquisition des données et pipeline de prétraitement}
+\label{subsec-acquisition}
+
+Les données brutes proviennent de la collection LIDC-IDRI via la bibliothèque \texttt{idc-index} (version~\texttt{0.13.5}). La requête SQL filtre les séries de modalité \texttt{CT}, exclut les résultats d'analyse (\texttt{analysis\_result\_id IS NULL}) ainsi que les séries de repérage comportant moins de 40~instances (\texttt{instanceCount} $\ge 40$), puis trie de façon déterministe par \texttt{(PatientID, SeriesInstanceUID)} et retient les 25~premiers patients distincts (\texttt{LIDC-IDRI-0001} à \texttt{LIDC-IDRI-0025}, comportant entre 114 et 305~coupes par série). Le téléchargement totalise 2{,}32~Go, archivés et sauvegardés en tant que \textit{Kaggle Dataset} privé afin d'éviter tout re-téléchargement lors des sessions suivantes.
+
+Pour chaque série, le module \texttt{src/data/dicom\_utils.py} applique cinq étapes successives~:
+\begin{enumerate}[leftmargin=0.8cm]
+    \item \textbf{Lecture et tri spatial :} chargement des fichiers DICOM avec \texttt{pydicom} et ordonnancement selon la position axiale \texttt{ImagePositionPatient[2]} (ou \texttt{InstanceNumber} en repli).
+    \item \textbf{Conversion en unités Hounsfield (HU) :} transformation linéaire $\text{HU} = \text{pixel\_array} \times \text{RescaleSlope} + \text{RescaleIntercept}$, où l'air correspond approximativement à $-1000$~HU, l'eau à $0$~HU et les structures osseuses denses à des valeurs supérieures à $+400$~HU.
+    \item \textbf{Sélection des coupes utiles :} conservation des coupes présentant au moins 15\,\% de pixels de tissu ($\text{HU} > -900$) et un écart-type supérieur à 20~HU, avec sous-échantillonnage uniforme sur la hauteur thoracique pour retenir au maximum 40~coupes représentatives par patient.
+    \item \textbf{Fenêtrage et normalisation :} écrêtage fixe sur $[-1000, 1000]$~HU (couvrant le parenchyme pulmonaire, les tissus mous et l'os) suivi d'une normalisation linéaire dans $[0, 1]$.
+    \item \textbf{Rééchantillonnage :} interpolation bilinéaire avec anticrénelage à la résolution $256 \times 256$.
+\end{enumerate}
+
+\subsection{Calibration des deux doses et mise en cache}
+\label{subsec-cache}
+
+Les paramètres de simulation faible dose (\texttt{src/data/noise\_sim.py}) utilisent $N_\theta = 180$ angles de Radon uniformes et un facteur d'atténuation $\mu_{\text{scale}} = 0{,}02$. Une calibration empirique a été menée sur la coupe centrale du patient d'entraînement \texttt{LIDC-IDRI-0001} en évaluant cinq valeurs de flux incident $I_0$, résumées dans le tableau~\ref{tab-calib-i0}.
+
+\begin{table}[htbp]
+    \centering
+    \caption{Calibration empirique du flux de photons $I_0$ sur la coupe centrale du patient d'entraînement \texttt{LIDC-IDRI-0001} (180~angles Radon, $\mu_{\text{scale}} = 0{,}02$, \texttt{data\_range} $= 1{,}0$).}
+    \label{tab-calib-i0}
+    \begin{tabular}{lccc}
+        \toprule
+        \textbf{Flux incident $I_0$} & \textbf{PSNR (dB)} & \textbf{SSIM} & \textbf{Régime retenu} \\
+        \midrule
+        $5 \times 10^4$ & $35{,}79$ & $0{,}8617$ & Non retenu (bruit léger) \\
+        $3 \times 10^4$ & $33{,}50$ & $0{,}7908$ & \textbf{Dose modérée} \\
+        $1 \times 10^4$ & $28{,}99$ & $0{,}5951$ & Intermédiaire \\
+        $5 \times 10^3$ & $26{,}14$ & $0{,}4656$ & \textbf{Dose basse} \\
+        $2 \times 10^3$ & $22{,}28$ & $0{,}3132$ & Non retenu (dégradation extrême) \\
+        \bottomrule
+    \end{tabular}
+\end{table}
+
+Les deux valeurs sélectionnées ($I_0 = 3 \times 10^4$ pour la dose modérée et $I_0 = 5 \times 10^3$ pour la dose basse) offrent un écart net de $7{,}36$~dB en PSNR et de $0{,}325$ en SSIM sur cette coupe de référence, permettant de tester les algorithmes dans deux régimes bien distincts. Comme la transformée de Radon et la rétroprojection filtrée sont coûteuses en temps CPU, l'ensemble des triplets $(y_{\text{moderate}}, y_{\text{low}}, x)$ a été pré-calculé une seule fois et mis en cache au format compressé \texttt{.npz} pour les partitions \texttt{train} (17~patients) et \texttt{val} (3~patients) uniquement. Les 5~patients de \texttt{test} n'ont été ni mis en cache ni ouverts durant la Phase~1.
+
+\subsection{Entraînement des références non génératives}
+\label{subsec-baselines}
+
+Les deux références non génératives de la Phase~1 ont été configurées sur ce cache d'entraînement et de validation~:
+\begin{itemize}[leftmargin=0.8cm]
+    \item \textbf{Filtre NLM :} implémenté via \texttt{skimage.restoration.denoise\_nl\_means} (patchs $5 \times 5$, fenêtre de recherche $6$~pixels, mode rapide) avec un paramètre initial $h_{\text{factor}} = 0{,}8$ appliqué à l'écart-type estimé du bruit $\hat{\sigma}$.
+    \item \textbf{U-Net $L_1$ :} instanciation de \texttt{SharedUNet} avec $1$~canal d'entrée, entraîné pendant $50$~époques par l'optimiseur \texttt{AdamW} (taux d'apprentissage $2 \times 10^{-4}$, décroissance de poids $10^{-4}$, taille de lot $16$) en précision mixte (AMP) sur des recadrages aléatoires $128 \times 128$ tirés conjointement des deux doses, avec la graine~42. Un test rapide (\textit{fast dev run} sur 2~patients et 1~époque) a préalablement validé le pipeline. L'entraînement complet sur GPU Tesla~T4 a duré environ 31~minutes.
+\end{itemize}
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.78\linewidth]{figures/unet_l1_loss_curve.png}
+    \caption{Évolution de la perte $L_1$ d'entraînement et de validation du modèle U-Net $L_1$ sur 50~époques (graine~42, GPU Tesla~T4). Les deux courbes décroissent fortement au cours des dix premières époques puis convergent vers un plateau stable.}
+    \label{fig-loss-l1}
+\end{figure}
+
+La figure~\ref{fig-loss-l1} présente l'évolution des pertes d'entraînement et de validation du U-Net~$L_1$. Après une décroissance rapide entre les époques 1 et 10, les deux courbes diminuent progressivement et restent parallèles jusqu'à l'époque~50. La perte de validation demeure légèrement inférieure à la perte d'entraînement (ce qui s'explique par l'évaluation en inférence sur coupes entières $256 \times 256$, incluant les zones homogènes du fond, par opposition aux patchs $128 \times 128$ de l'entraînement) et ne montre pas de remontée durable caractéristique d'un surapprentissage, malgré un pic isolé autour de l'époque~40. Il convient toutefois de signaler que lors de cette première exécution, le point de reprise sauvegardé par le test rapide avait fait démarrer l'entraînement complet à l'époque~2 (soit 49~époques effectives) avant que le répertoire des tests rapides ne soit isolé dans le code.
+
+\subsection{Résultats quantitatifs et qualitatifs sur la validation}
+\label{subsec-resultats-p1}
+
+Le tableau~\ref{tab-phase1-val} rassemble les scores PSNR et SSIM mesurés sur la partition de validation (3~patients) avec \texttt{data\_range} $= 1{,}0$ sur l'image entière, pour les coupes bruitées, le filtre classique NLM et le U-Net~$L_1$, aux deux doses simulées. Les écarts-types rapportés ($\pm$) correspondent à la dispersion calculée sur l'ensemble des coupes de validation.
+
+\begin{table}[htbp]
+    \centering
+    \caption{Comparaison quantitative sur la partition de validation (3~patients, \texttt{data\_range} $= 1{,}0$, moyenne $\pm$ écart-type par coupe).}
+    \label{tab-phase1-val}
+    \begin{tabular}{llcc}
+        \toprule
+        \textbf{Dose ($I_0$)} & \textbf{Méthode} & \textbf{PSNR (dB)} & \textbf{SSIM} \\
+        \midrule
+        Modérée ($3\cdot 10^4$) & Bruité      & $32{,}55 \pm 1{,}06$ & $0{,}7458 \pm 0{,}0521$ \\
+        Modérée ($3\cdot 10^4$) & NLM         & $34{,}14 \pm 1{,}03$ & $0{,}8283 \pm 0{,}0410$ \\
+        Modérée ($3\cdot 10^4$) & U-Net $L_1$ & $\mathbf{41{,}32 \pm 0{,}59}$ & $\mathbf{0{,}9664 \pm 0{,}0029}$ \\
+        \midrule
+        Basse ($5\cdot 10^3$)   & Bruité      & $24{,}98 \pm 1{,}13$ & $0{,}4037 \pm 0{,}0591$ \\
+        Basse ($5\cdot 10^3$)   & NLM         & $26{,}76 \pm 1{,}19$ & $0{,}5476 \pm 0{,}0637$ \\
+        Basse ($5\cdot 10^3$)   & U-Net $L_1$ & $\mathbf{37{,}87 \pm 0{,}67}$ & $\mathbf{0{,}9424 \pm 0{,}0058}$ \\
+        \bottomrule
+    \end{tabular}
+\end{table}
+
+Par rapport aux coupes bruitées, le U-Net~$L_1$ apporte un gain moyen de \textbf{$+8{,}77$~dB} à dose modérée et de \textbf{$+12{,}89$~dB} à dose basse, devançant nettement le filtre NLM ($+1{,}59$~dB et $+1{,}78$~dB respectivement dans cette configuration initiale). L'écart sur l'indice structural SSIM est particulièrement prononcé à dose basse, où le U-Net~$L_1$ atteint $0{,}9424$ contre $0{,}4037$ pour l'image bruitée et $0{,}5476$ pour NLM.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=\linewidth]{figures/phase1_comparison_2doses.png}
+    \caption{Comparaison visuelle sur une coupe thoracique de validation aux deux doses simulées~: dose modérée ($I_0 = 3\cdot 10^4$, haut) et dose basse ($I_0 = 5\cdot 10^3$, bas). De gauche à droite~: coupe bruitée, filtre NLM, U-Net~$L_1$ et référence propre (FBP sans bruit).}
+    \label{fig-comp-2doses}
+\end{figure}
+
+L'analyse visuelle de la figure~\ref{fig-comp-2doses} éclaire ce comportement quantitatif. À dose basse, le filtre NLM laisse persister un grain résiduel important sur les tissus mous de la paroi thoracique et dans le parenchyme pulmonaire, tandis que le U-Net~$L_1$ supprime très efficacement ce bruit. En contrepartie, une inspection attentive de la sortie du U-Net~$L_1$ révèle un \textbf{lissage visuel} perceptible des fines ramifications vasculaires pulmonaires et des transitions de contraste subtiles par rapport à la référence propre FBP. Ce compromis est caractéristique de la régression par perte~$L_1$, qui tend à estimer une moyenne conditionnelle des configurations compatibles et favorise le PSNR au détriment de la netteté des hautes fréquences. Ce constat empirique motive directement l'étude des modèles de diffusion conditionnelle et résiduelle prévue en Phase~2.
+
+\subsection{Limites et réserves méthodologiques de la Phase 1}
+\label{subsec-limites-p1}
+
+Une interprétation rigoureuse de ces premiers résultats impose de souligner plusieurs limites~:
+\begin{itemize}[leftmargin=0.8cm]
+    \item \textbf{Taille restreinte de l'échantillon et graine unique :} la validation repose sur 3~patients seulement, et le U-Net~$L_1$ n'a été entraîné jusqu'ici qu'avec une seule graine aléatoire (graine~42), ce qui ne permet pas encore d'évaluer la variance inter-initialisations.
+    \item \textbf{Unité d'agrégation des écarts-types :} les valeurs $\pm$ du tableau~\ref{tab-phase1-val} représentent l'écart-type calculé par coupe sur la validation et non l'écart-type inter-patients ; des coupes d'un même patient n'étant pas indépendantes, l'analyse finale devra agréger les scores par patient.
+    \item \textbf{Influence de l'air extérieur sur le PSNR :} dans une coupe CT thoracique, une fraction importante de l'image correspond à l'air environnant hors du corps (proche de zéro après fenêtrage), ce qui peut gonfler artificiellement le PSNR calculé sur l'image entière. Une évaluation complémentaire restreinte à un masque du corps permettra de mesurer la fidélité sur les régions anatomiques utiles.
+    \item \textbf{Réglage du filtre NLM :} dans cette première évaluation, le paramètre $h_{\text{factor}} = 0{,}8$ du filtre NLM n'avait pas encore été optimisé sur la validation (\texttt{classical\_filter.py} disposant désormais d'une procédure de réglage sur validation pour éviter qu'une référence classique mal calibrée ne biaise la comparaison).
+    \item \textbf{Similitude des conditions de bruit et isolement du test :} l'entraînement et la validation reposent sur le même opérateur simulé (Radon + Poisson), situation plus favorable qu'une acquisition clinique hétérogène, et le jeu de test n'a pas été ouvert. Enfin, aucune conclusion ne peut être avancée concernant les modèles de diffusion, ceux-ci n'ayant pas encore été entraînés.
+\end{itemize}

@@ -1,0 +1,45 @@
+\section{Présentation du projet, hypothèses et données}
+\label{sec-projet}
+
+\subsection{Objectifs scientifiques et hypothèses de travail}
+\label{subsec-hypotheses}
+
+L'objectif général de \textit{MedRestore Gen} est de concevoir, d'entraîner depuis zéro et d'évaluer de manière rigoureuse une famille de modèles de diffusion conditionnelle pour la restauration de coupes CT bruitées, tout en quantifiant explicitement le risque d'hallucination structurelle. Afin d'isoler l'apport réel de chaque composant méthodologique, le cahier des charges impose de comparer, à architecture U-Net identique, partitions identiques et budget d'entraînement équivalent, deux références non génératives (un filtre classique et un U-Net de régression $L_1$) et trois variantes de diffusion~: un DDPM conditionnel standard~(A), une formulation résiduelle~(B) et une formulation résiduelle contrainte par les contours~(C).
+
+Cette démarche expérimentale s'articule autour de trois hypothèses de travail prudentes, formulées \textit{a priori} comme des propositions à tester expérimentalement et non comme des acquis~:
+\begin{description}[leftmargin=0.8cm]
+    \item[Hypothèse H1 (apport de la formulation résiduelle) :] À budget d'entraînement et architecture U-Net identiques, la formulation résiduelle~(B), qui conditionne le modèle à estimer la correction $x - y$ à partir de la coupe dégradée~$y$, présente une convergence plus stable ou une meilleure fidélité de reconstruction que la prédiction directe du bruit dans un DDPM conditionnel standard~(A).
+    \item[Hypothèse H2 (contrôle des hallucinations par contrainte de contours) :] L'ajout d'une contrainte différentiable de préservation des gradients anatomiques pondérée par un hyperparamètre $\lambda$~(variante~C) réduit le taux de faux contours mesuré par un détecteur indépendant sur les coupes restaurées, en limitant l'apparition de frontières artificielles.
+    \item[Hypothèse H3 (compromis fidélité pixel / netteté structurelle) :] Les modèles par diffusion produisent des coupes visuellement plus nettes et préservant mieux les hautes fréquences que le U-Net de régression directe $L_1$, potentiellement au prix d'un PSNR légèrement inférieur en raison de la nature stochastique de l'échantillonnage et de l'absence de sur-lissage.
+\end{description}
+
+\subsection{Jeu de données et justification du repli}
+\label{subsec-donnees}
+
+La collection clinique initialement envisagée par le cahier des charges (\textit{LDCT-and-Projection-Data} sur \textit{The Cancer Imaging Archive}, TCIA~\cite{clark2013tcia}) est soumise à un accord d'utilisation spécifique non disponible dans le cadre temporel du projet. Conformément à la clause de \textbf{repli autorisé} par l'énoncé officiel, nous utilisons la collection thoracique en accès libre \textbf{LIDC-IDRI} (\textit{Lung Image Database Consortium and Image Database Resource Initiative})~\cite{armato2011lidc,armato2015lidcdata}, hébergée sur TCIA et accessible de manière programmatique via le portail \textit{NCI Imaging Data Commons} (IDC)~\cite{fedorov2021idc}.
+
+La collection LIDC-IDRI fournissant des examens CT thoraciques acquis à dose standard, les paires dégradées sont obtenues par \textbf{simulation physique de bruit} dans le domaine des projections, comme détaillé à la section~\ref{subsec-bruit}. Ce choix surpasse nettement l'ajout d'un simple bruit gaussien indépendant dans le domaine image, car le bruit de Poisson propagé par rétroprojection filtrée génère des corrélations spatiales et des stries caractéristiques des reconstructions tomographiques. Néanmoins, il convient de rappeler explicitement que le bruit étudié reste \textbf{simulé}~: une dégradation numérique sur projections parallèles ne reproduit pas l'ensemble des phénomènes instrumentaux d'une véritable acquisition clinique à faible dose (géométrie en éventail ou hélicoïdale, modulation automatique du courant du tube, durcissement du faisceau, diffusion Compton ou bruit électronique des détecteurs).
+
+Un sous-ensemble fixe de \textbf{25~patients} distincts a été constitué selon un ordre déterministe (une seule série CT originale par patient, en excluant les résultats d'analyse et les séries de repérage comportant moins de 40~coupes). Pour chacun des 25~patients, environ 30 à 40~coupes axiales utiles contenant une proportion significative de tissu corporel sont retenues, écartant ainsi les coupes hors du corps ou quasi vides.
+
+\subsection{Partition par patient et protocole anti-fuite}
+\label{subsec-partitions}
+
+En imagerie volumique médicale, des coupes axiales consécutives issues d'un même examen CT présentent une très forte corrélation anatomique (continuité des côtes, du médiastin et des structures vasculaires). Une séparation aléatoire au niveau des coupes répartirait des images quasi redondantes d'un même individu entre l'entraînement et l'évaluation, introduisant une fuite de données qui surestimerait artificiellement les performances de généralisation. Pour garantir une évaluation honnête sur des patients inédits, la partition est effectuée strictement \textbf{au niveau du patient} selon une répartition fixée à 17~patients pour l'entraînement (68\,\%), 3~patients pour la validation (12\,\%) et 5~patients pour le test final (20\,\%).
+
+Cette partition est générée de façon déterministe avant toute création de paires bruitée/propre et figée dans un fichier CSV versionné (\texttt{data/metadata/splits.csv}), résumé dans le tableau~\ref{tab-splits}. Un test unitaire automatique vérifie systématiquement l'unicité des identifiants patients et séries, le respect exact des effectifs et l'intersection vide entre les trois partitions. Conformément aux règles non négociables du protocole, le jeu de test de 5~patients reste strictement isolé durant les phases d'exploration et de mise au point~: il n'est jamais utilisé pour entraîner un modèle, sélectionner des hyperparamètres, régler le facteur de filtrage d'une méthode classique, ajuster le poids $\lambda$ de la contrainte de contours ou calibrer les seuils d'évaluation.
+
+\begin{table}[htbp]
+    \centering
+    \caption{Répartition figée des 25~patients LIDC-IDRI par partition (\texttt{data/metadata/splits.csv}, graine~42).}
+    \label{tab-splits}
+    \begin{tabular}{lcl}
+        \toprule
+        \textbf{Partition} & \textbf{Effectif} & \textbf{Identifiants patients (\texttt{LIDC-IDRI-XXXX})} \\
+        \midrule
+        Entraînement (\texttt{train}) & 17 & \parbox[t]{9.2cm}{\texttt{0001, 0004, 0006, 0007, 0008, 0010, 0011, 0012, 0013, 0016, 0017, 0018, 0019, 0020, 0021, 0022, 0025}} \\[0.3cm]
+        Validation (\texttt{val}) & 3 & \texttt{0003, 0015, 0024} \\[0.15cm]
+        Test (\texttt{test}, réservé) & 5 & \texttt{0002, 0005, 0009, 0014, 0023} \\
+        \bottomrule
+    \end{tabular}
+\end{table}
