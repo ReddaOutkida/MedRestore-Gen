@@ -128,6 +128,8 @@ def evaluate_phase1(
 
     n_patients = df["patient"].nunique()
     n_slices = len(df[df["method"] == "Bruité"]) // max(len(doses), 1)
+    pd.set_option("display.max_columns", None)
+    pd.set_option("display.width", 200)
     print(f"\n=== Résultats Validation PAR PATIENT (n={n_patients} patients, data_range=1.0) ===")
     print(summary_patient)
     print(f"\n=== Résultats Validation PAR COUPE (n={n_slices} coupes/dose, data_range=1.0) ===")
