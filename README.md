@@ -35,6 +35,12 @@ Toutes les méthodes neuronales partagent le **même U-Net** (entraîné **depui
 - **(B)** Formulation résiduelle : prédiction de la correction $x - y$ conditionnée par $y$.
 - **(C)** Formulation résiduelle + contrainte de préservation des contours (gradients Sobel pondérés par $\lambda$, réglé sur validation).
 
+### Formulation mathématique de (A) et (B) et choix des hyperparamètres de diffusion
+Les images normalisées dans $[0, 1]$ sont centrées dans $[-1, 1]$ ($x_0 = 2x - 1$, $y = 2y_{\text{bruité}} - 1$).
+- **Variante (A) — DDPM conditionnel :** $x_t = \sqrt{\bar{\alpha}_t}\,x_0 + \sqrt{1 - \bar{\alpha}_t}\,\varepsilon$, $\varepsilon \sim \mathcal{N}(0, I)$, et le réseau $\varepsilon_\theta([x_t, y], t)$ minimise $\|\varepsilon - \varepsilon_\theta([x_t, y], t)\|_2^2$.
+- **Variante (B) — Diffusion résiduelle :** on diffuse le résidu $r_0 = x_0 - y$ ($r_t = \sqrt{\bar{\alpha}_t}\,r_0 + \sqrt{1 - \bar{\alpha}_t}\,\varepsilon$), le réseau $\varepsilon_\theta([r_t, y], t)$ minimise $\|\varepsilon - \varepsilon_\theta([r_t, y], t)\|_2^2$, et la coupe restaurée vaut $\hat{x}_0 = \text{clip}_{[-1,1]}(y + \hat{r}_0)$.
+- **Calendrier et pas :** calendrier **cosinus** ($s = 0{,}008$) sur **$T = 1000$ pas** d'entraînement (évite de détruire trop tôt les basses fréquences anatomiques contrairement au calendrier linéaire), combiné à l'échantillonnage **DDIM** ($\eta = 0$, étudié sur $S \in \{10, 25, 50, 100\}$ pas) pour diviser le temps d'inférence par 10 à 100 sur Kaggle.
+
 ---
 
 ## 3. Structure du dépôt

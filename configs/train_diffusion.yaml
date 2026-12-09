@@ -1,0 +1,44 @@
+# Configuration de l'entraînement Diffusion (Phase 2 : variantes A et B)
+# Même SharedUNet, mêmes partitions et même budget (50 époques) que U-Net L1.
+experiment_name: "diffusion_phase2"
+seed: 42
+
+data:
+  splits_csv: "data/metadata/splits.csv"
+  cache_dir: "data/cache"
+  patch_size: 128
+  dose_levels: ["moderate", "low"]
+
+model:
+  # Architecture SharedUNet identique à train_unet_l1.yaml (seul in_channels passe à 2 : [état_t, y])
+  in_channels: 2
+  out_channels: 1
+  base_channels: 64
+  channel_mults: [1, 2, 4, 4]
+  num_res_blocks: 2
+  dropout: 0.0
+
+diffusion:
+  timesteps: 1000
+  schedule: "cosine"           # "cosine" (préserve mieux les basses fréquences CT) ou "linear"
+  ddim_steps_val: 25           # Nombre de pas DDIM utilisé pendant le suivi léger en validation
+  ddim_steps_study: [10, 25, 50, 100]
+  ddim_eta: 0.0                # 0.0 = échantillonnage DDIM déterministe
+
+training:
+  epochs: 50
+  batch_size: 16
+  lr: 2.0e-4
+  weight_decay: 1.0e-4
+  ema_decay: 0.995
+  amp: true
+  num_workers: 2
+  eval_sample_every: 10        # Échantillonnage DDIM sur un sous-ensemble val toutes les 10 époques
+  checkpoint_every_minutes: 30
+  checkpoint_dir: "checkpoints/diffusion"
+  resume: true
+
+fast_dev_run:
+  enabled: false
+  num_patients: 2
+  epochs: 1
