@@ -115,6 +115,8 @@ def evaluate_phase2(
     cache_dir_override: str | None = None,
     output_dir: str | Path = "outputs/phase2",
     nlm_h_factor: float = 2.0,
+    skip_ablation: bool = False,
+    ddim_steps_override: int | None = None,
 ) -> None:
     with open(config_path, "r", encoding="utf-8") as f:
         cfg = yaml.safe_load(f)
@@ -148,101 +150,106 @@ def evaluate_phase2(
     sample_1 = torch.from_numpy(val_data[0][2][doses[0]][:1]).unsqueeze(1).to(device)
 
     # 1) Étude DDIM : qualité vs nombre de pas vs temps d'inférence
-    # Pour rester rapide sur Kaggle, on évalue la grille {10, 25, 50, 100} sur un
-    # sous-ensemble stratifié de 10 coupes espacées par patient de validation (30 coupes/dose),
-    # puis on évalue les meilleurs pas retenus sur l'ensemble complet des coupes de validation.
-    ddim_records: list[dict] = []
-    ablation_indices_by_pid: dict[str, np.ndarray] = {}
-    for pid, clean_vol, _, _ in val_data:
-        n_sl = clean_vol.shape[0]
-        k = min(10, n_sl)
-        ablation_indices_by_pid[pid] = np.linspace(0, n_sl - 1, k, dtype=int)
+    if not skip_ablation:
+        ddim_records: list[dict] = []
+        ablation_indices_by_pid: dict[str, np.ndarray] = {}
+        for pid, clean_vol, _, _ in val_data:
+            n_sl = clean_vol.shape[0]
+            k = min(10, n_sl)
+            ablation_indices_by_pid[pid] = np.linspace(0, n_sl - 1, k, dtype=int)
 
-    for variant, diff_model in [("A", diff_a), ("B", diff_b)]:
-        for steps in ddim_steps_list:
-            t_start = time.perf_counter()
-            gen_lat = torch.Generator(device=device).manual_seed(seed)
-            latency_s = _measure_single_slice_latency(
-                lambda x: diff_model.ddim_sample(x, num_steps=steps, eta=0.0, generator=gen_lat),
-                sample_1,
-                device=device,
-                repeats=3,
-            )
-            for pid, clean_vol, noisy_map, masks in val_data:
-                sub_idx = ablation_indices_by_pid[pid]
-                for dose in doses:
-                    pred_sub = _run_ddim_on_volume(
-                        diff_model, noisy_map[dose][sub_idx], num_steps=steps, device=device, seed=seed
-                    )
-                    for local_i, orig_idx in enumerate(sub_idx):
-                        m = compute_metrics_with_body_mask(
-                            pred_sub[local_i], clean_vol[orig_idx], body_mask=masks[orig_idx]
+        for variant, diff_model in [("A", diff_a), ("B", diff_b)]:
+            for steps in ddim_steps_list:
+                t_start = time.perf_counter()
+                gen_lat = torch.Generator(device=device).manual_seed(seed)
+                latency_s = _measure_single_slice_latency(
+                    lambda x: diff_model.ddim_sample(x, num_steps=steps, eta=0.0, generator=gen_lat),
+                    sample_1,
+                    device=device,
+                    repeats=3,
+                )
+                for pid, clean_vol, noisy_map, masks in val_data:
+                    sub_idx = ablation_indices_by_pid[pid]
+                    for dose in doses:
+                        pred_sub = _run_ddim_on_volume(
+                            diff_model, noisy_map[dose][sub_idx], num_steps=steps, device=device, seed=seed
                         )
-                        ddim_records.append(
-                            {
-                                "variant": f"DDPM {variant}",
-                                "ddim_steps": steps,
-                                "latency_s_per_slice": round(latency_s, 4),
-                                "patient": pid,
-                                "slice_idx": int(orig_idx),
-                                "dose": dose,
-                                **m,
-                            }
-                        )
-            print(
-                f"[Étude DDIM] Variante {variant} | {steps} pas terminé en "
-                f"{time.perf_counter() - t_start:.1f}s (latence={latency_s:.3f}s/coupe)",
-                flush=True,
-            )
+                        for local_i, orig_idx in enumerate(sub_idx):
+                            m = compute_metrics_with_body_mask(
+                                pred_sub[local_i], clean_vol[orig_idx], body_mask=masks[orig_idx]
+                            )
+                            ddim_records.append(
+                                {
+                                    "variant": f"DDPM {variant}",
+                                    "ddim_steps": steps,
+                                    "latency_s_per_slice": round(latency_s, 4),
+                                    "patient": pid,
+                                    "slice_idx": int(orig_idx),
+                                    "dose": dose,
+                                    **m,
+                                }
+                            )
+                print(
+                    f"[Étude DDIM] Variante {variant} | {steps} pas terminé en "
+                    f"{time.perf_counter() - t_start:.1f}s (latence={latency_s:.3f}s/coupe)",
+                    flush=True,
+                )
 
-    df_ddim = pd.DataFrame(ddim_records)
-    ddim_summary = (
-        df_ddim.groupby(["variant", "ddim_steps", "dose"], sort=False)[
-            ["psnr_full", "ssim_full", "psnr_body", "ssim_body", "latency_s_per_slice"]
-        ]
-        .mean()
-        .round(4)
-    )
-    ddim_summary.to_csv(out_dir / "ddim_ablation_val.csv")
+        df_ddim = pd.DataFrame(ddim_records)
+        ddim_summary = (
+            df_ddim.groupby(["variant", "ddim_steps", "dose"], sort=False)[
+                ["psnr_full", "ssim_full", "psnr_body", "ssim_body", "latency_s_per_slice"]
+            ]
+            .mean()
+            .round(4)
+        )
+        ddim_summary.to_csv(out_dir / "ddim_ablation_val.csv")
 
-    pd.set_option("display.max_columns", None)
-    pd.set_option("display.width", 220)
-    print("\n=== Étude DDIM sur validation (qualité vs pas vs temps/coupe) ===")
-    print(ddim_summary)
+        pd.set_option("display.max_columns", None)
+        pd.set_option("display.width", 220)
+        print("\n=== Étude DDIM sur validation (qualité vs pas vs temps/coupe) ===")
+        print(ddim_summary)
 
-    # Choisir le meilleur nombre de pas (ou celui maximisant psnr_body moyen) pour la comparaison
-    best_steps_by_var: dict[str, int] = {}
-    for var_label in ["DDPM A", "DDPM B"]:
-        sub = df_ddim[df_ddim["variant"] == var_label].groupby("ddim_steps")["psnr_body"].mean()
-        best_steps_by_var[var_label] = int(sub.idxmax())
-    print("\nMeilleurs pas DDIM sur validation (PSNR_body moyen) :", best_steps_by_var)
+        best_steps_by_var: dict[str, int] = {}
+        for var_label in ["DDPM A", "DDPM B"]:
+            sub = df_ddim[df_ddim["variant"] == var_label].groupby("ddim_steps")["psnr_body"].mean()
+            best_steps_by_var[var_label] = int(sub.idxmax())
+        print("\nMeilleurs pas DDIM sur validation (PSNR_body moyen) :", best_steps_by_var)
 
-    # Tracé compromis DDIM
-    fig, axes = plt.subplots(1, 2, figsize=(11, 4))
-    for var_label, marker in [("DDPM A", "o-"), ("DDPM B", "s-")]:
-        for dose in doses:
-            sub = (
-                df_ddim[(df_ddim["variant"] == var_label) & (df_ddim["dose"] == dose)]
-                .groupby("ddim_steps")[["psnr_body", "ssim_body", "latency_s_per_slice"]]
-                .mean()
-                .reset_index()
-            )
-            lbl = f"{var_label} ({dose})"
-            axes[0].plot(sub["ddim_steps"], sub["psnr_body"], marker, label=lbl)
-            axes[1].plot(sub["latency_s_per_slice"], sub["ssim_body"], marker, label=lbl)
-    axes[0].set_xlabel("Nombre de pas DDIM")
-    axes[0].set_ylabel("PSNR masque corps (dB)")
-    axes[0].set_title("Qualité vs nombre de pas DDIM")
-    axes[0].grid(True, alpha=0.3)
-    axes[0].legend(fontsize=8)
-    axes[1].set_xlabel("Temps d'inférence par coupe (s)")
-    axes[1].set_ylabel("SSIM masque corps")
-    axes[1].set_title("Compromis SSIM / temps d'inférence")
-    axes[1].grid(True, alpha=0.3)
-    axes[1].legend(fontsize=8)
-    plt.tight_layout()
-    fig.savefig(out_dir / "ddim_tradeoff_curve.png", dpi=150)
-    plt.close(fig)
+        fig, axes = plt.subplots(1, 2, figsize=(11, 4))
+        for var_label, marker in [("DDPM A", "o-"), ("DDPM B", "s-")]:
+            for dose in doses:
+                sub = (
+                    df_ddim[(df_ddim["variant"] == var_label) & (df_ddim["dose"] == dose)]
+                    .groupby("ddim_steps")[["psnr_body", "ssim_body", "latency_s_per_slice"]]
+                    .mean()
+                    .reset_index()
+                )
+                lbl = f"{var_label} ({dose})"
+                axes[0].plot(sub["ddim_steps"], sub["psnr_body"], marker, label=lbl)
+                axes[1].plot(sub["latency_s_per_slice"], sub["ssim_body"], marker, label=lbl)
+        axes[0].set_xlabel("Nombre de pas DDIM")
+        axes[0].set_ylabel("PSNR masque corps (dB)")
+        axes[0].set_title("Qualité vs nombre de pas DDIM")
+        axes[0].grid(True, alpha=0.3)
+        axes[0].legend(fontsize=8)
+        axes[1].set_xlabel("Temps d'inférence par coupe (s)")
+        axes[1].set_ylabel("SSIM masque corps")
+        axes[1].set_title("Compromis SSIM / temps d'inférence")
+        axes[1].grid(True, alpha=0.3)
+        axes[1].legend(fontsize=8)
+        plt.tight_layout()
+        fig.savefig(out_dir / "ddim_tradeoff_curve.png", dpi=150)
+        plt.close(fig)
+    else:
+        chosen = int(ddim_steps_override or cfg["diffusion"].get("ddim_steps_val", 50))
+        best_steps_by_var = {"DDPM A": chosen, "DDPM B": chosen}
+        pd.set_option("display.max_columns", None)
+        pd.set_option("display.width", 220)
+        print(f"\n[Skip Ablation] Comparaison complète à {chosen} pas DDIM.", flush=True)
+
+    if ddim_steps_override is not None:
+        best_steps_by_var = {"DDPM A": int(ddim_steps_override), "DDPM B": int(ddim_steps_override)}
 
     # 2) Tableau comparatif complet sur validation : Bruité, NLM, U-Net L1, DDPM A, DDPM B
     comp_records: list[dict] = []
@@ -352,19 +359,23 @@ def evaluate_phase2(
         fig.savefig(out_dir / "phase2_comparison_2doses.png", dpi=150)
         plt.close(fig)
 
-    # 5) Courbes d'apprentissage A et B
+    # 5) Courbes d'apprentissage A et B (history.json ou champ 'history' du checkpoint)
     fig, ax = plt.subplots(figsize=(6.5, 4))
     plotted = False
     for label, ckpt in [("DDPM A", Path(ckpt_a)), ("DDPM B", Path(ckpt_b))]:
+        hist = None
         hist_file = ckpt.parent / "history.json"
         if hist_file.exists():
             with open(hist_file, "r", encoding="utf-8") as f:
                 hist = json.load(f)
-            if hist:
-                ep = [h["epoch"] for h in hist]
-                ax.plot(ep, [h["train_mse"] for h in hist], label=f"{label} Train MSE")
-                ax.plot(ep, [h["val_mse"] for h in hist], "--", label=f"{label} Val MSE")
-                plotted = True
+        elif ckpt.exists():
+            loaded = torch.load(ckpt, map_location="cpu", weights_only=False)
+            hist = loaded.get("history")
+        if hist:
+            ep = [h["epoch"] for h in hist]
+            ax.plot(ep, [h["train_mse"] for h in hist], label=f"{label} Train MSE")
+            ax.plot(ep, [h["val_mse"] for h in hist], "--", label=f"{label} Val MSE")
+            plotted = True
     if plotted:
         ax.set_xlabel("Époque")
         ax.set_ylabel("Perte MSE (bruit)")
@@ -385,6 +396,8 @@ def main() -> None:
     parser.add_argument("--cache-dir", default=None)
     parser.add_argument("--output-dir", default="outputs/phase2")
     parser.add_argument("--nlm-h", type=float, default=2.0)
+    parser.add_argument("--skip-ablation", action="store_true")
+    parser.add_argument("--ddim-steps", type=int, default=None)
     args = parser.parse_args()
     evaluate_phase2(
         config_path=args.config,
@@ -394,6 +407,8 @@ def main() -> None:
         cache_dir_override=args.cache_dir,
         output_dir=args.output_dir,
         nlm_h_factor=args.nlm_h,
+        skip_ablation=args.skip_ablation,
+        ddim_steps_override=args.ddim_steps,
     )
 
 
