@@ -70,17 +70,18 @@ def _measure_single_slice_latency(
     fn,
     sample_tensor: torch.Tensor,
     device: torch.device,
-    repeats: int = 8,
+    repeats: int = 3,
 ) -> float:
-    """Mesure le temps d'inférence moyen par coupe (en secondes, batch_size=1)."""
-    # Warmup
-    _ = fn(sample_tensor)
+    """Mesure le temps d'inférence moyen par coupe (en secondes, batch_size=1, AMP)."""
+    with torch.amp.autocast("cuda", enabled=(device.type == "cuda")):
+        _ = fn(sample_tensor)
     if device.type == "cuda":
         torch.cuda.synchronize()
     times = []
     for _ in range(repeats):
         t0 = time.perf_counter()
-        _ = fn(sample_tensor)
+        with torch.amp.autocast("cuda", enabled=(device.type == "cuda")):
+            _ = fn(sample_tensor)
         if device.type == "cuda":
             torch.cuda.synchronize()
         times.append(time.perf_counter() - t0)
@@ -93,7 +94,7 @@ def _run_ddim_on_volume(
     noisy_vol: np.ndarray,
     num_steps: int,
     device: torch.device,
-    batch_size: int = 16,
+    batch_size: int = 24,
     seed: int = 42,
 ) -> np.ndarray:
     preds: list[np.ndarray] = []
@@ -147,27 +148,35 @@ def evaluate_phase2(
     sample_1 = torch.from_numpy(val_data[0][2][doses[0]][:1]).unsqueeze(1).to(device)
 
     # 1) Étude DDIM : qualité vs nombre de pas vs temps d'inférence
+    # Pour rester rapide sur Kaggle, on évalue la grille {10, 25, 50, 100} sur un
+    # sous-ensemble stratifié de 10 coupes espacées par patient de validation (30 coupes/dose),
+    # puis on évalue les meilleurs pas retenus sur l'ensemble complet des coupes de validation.
     ddim_records: list[dict] = []
-    ddim_preds_cache: dict[tuple[str, int, str, str], np.ndarray] = {}
+    ablation_indices_by_pid: dict[str, np.ndarray] = {}
+    for pid, clean_vol, _, _ in val_data:
+        n_sl = clean_vol.shape[0]
+        k = min(10, n_sl)
+        ablation_indices_by_pid[pid] = np.linspace(0, n_sl - 1, k, dtype=int)
 
     for variant, diff_model in [("A", diff_a), ("B", diff_b)]:
         for steps in ddim_steps_list:
+            t_start = time.perf_counter()
             gen_lat = torch.Generator(device=device).manual_seed(seed)
             latency_s = _measure_single_slice_latency(
                 lambda x: diff_model.ddim_sample(x, num_steps=steps, eta=0.0, generator=gen_lat),
                 sample_1,
                 device=device,
-                repeats=5,
+                repeats=3,
             )
             for pid, clean_vol, noisy_map, masks in val_data:
+                sub_idx = ablation_indices_by_pid[pid]
                 for dose in doses:
-                    pred_vol = _run_ddim_on_volume(
-                        diff_model, noisy_map[dose], num_steps=steps, device=device, seed=seed
+                    pred_sub = _run_ddim_on_volume(
+                        diff_model, noisy_map[dose][sub_idx], num_steps=steps, device=device, seed=seed
                     )
-                    ddim_preds_cache[(variant, steps, pid, dose)] = pred_vol
-                    for idx in range(clean_vol.shape[0]):
+                    for local_i, orig_idx in enumerate(sub_idx):
                         m = compute_metrics_with_body_mask(
-                            pred_vol[idx], clean_vol[idx], body_mask=masks[idx]
+                            pred_sub[local_i], clean_vol[orig_idx], body_mask=masks[orig_idx]
                         )
                         ddim_records.append(
                             {
@@ -175,11 +184,16 @@ def evaluate_phase2(
                                 "ddim_steps": steps,
                                 "latency_s_per_slice": round(latency_s, 4),
                                 "patient": pid,
-                                "slice_idx": idx,
+                                "slice_idx": int(orig_idx),
                                 "dose": dose,
                                 **m,
                             }
                         )
+            print(
+                f"[Étude DDIM] Variante {variant} | {steps} pas terminé en "
+                f"{time.perf_counter() - t_start:.1f}s (latence={latency_s:.3f}s/coupe)",
+                flush=True,
+            )
 
     df_ddim = pd.DataFrame(ddim_records)
     ddim_summary = (
@@ -240,10 +254,11 @@ def evaluate_phase2(
     best_s_b = best_steps_by_var["DDPM B"]
 
     for pid, clean_vol, noisy_map, masks in val_data:
+        print(f"[Comparaison complète] Évaluation du patient {pid}...", flush=True)
         for dose in doses:
             noisy_vol = noisy_map[dose]
-            pred_a = ddim_preds_cache[("A", best_s_a, pid, dose)]
-            pred_b = ddim_preds_cache[("B", best_s_b, pid, dose)]
+            pred_a = _run_ddim_on_volume(diff_a, noisy_vol, num_steps=best_s_a, device=device, seed=seed)
+            pred_b = _run_ddim_on_volume(diff_b, noisy_vol, num_steps=best_s_b, device=device, seed=seed)
 
             pred_l1 = None
             if model_l1 is not None:
