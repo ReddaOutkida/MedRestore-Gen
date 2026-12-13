@@ -1,0 +1,521 @@
+\documentclass[journal]{IEEEtran}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[english]{babel}
+\usepackage{cite}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{multirow}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,shapes.geometric,fit,calc}
+\usepackage{url}
+\usepackage{hyperref}
+
+\definecolor{ieeecyan}{RGB}{0,98,155}
+\definecolor{ieeeteal}{RGB}{0,115,103}
+\definecolor{ieeegold}{RGB}{180,115,15}
+\definecolor{ieeepink}{RGB}{165,35,70}
+\definecolor{slatebg}{RGB}{245,248,252}
+
+\hypersetup{
+    colorlinks=true,
+    linkcolor=ieeecyan,
+    citecolor=ieeecyan,
+    urlcolor=ieeecyan,
+    pdftitle={MedRestore Gen: Conditional Residual Diffusion with Edge-Preserving Regularization for Low-Dose CT Denoising},
+    pdfauthor={Nouhaila Ettaoussi, Redda Outkida},
+    pdfsubject={IEEE Research Article - Visual Generative AI},
+    pdfcreator={},
+    pdfproducer={}
+}
+
+\begin{document}
+
+\title{MedRestore Gen: Conditional Residual Diffusion with Edge-Preserving Regularization for Low-Dose CT Denoising}
+
+\author{Nouhaila~Ettaoussi and~Redda~Outkida%
+\thanks{N. Ettaoussi and R. Outkida are with the Master 1 Artificial Intelligence Program, École Marocaine des Sciences de l'Ingénieur (EMSI), Morocco (supervised by Prof. Oumayma Ouedrhiri). Research completed December 2026.}%
+\thanks{Code and anonymized experiment artifacts: \url{https://github.com/ReddaOutkida/MedRestore-Gen}.}}
+
+\markboth{EMSI Master 1 Artificial Intelligence --- Visual Generative AI, December 2026}%
+{Ettaoussi \MakeLowercase{\textit{et al.}}: MedRestore Gen: Conditional Residual Diffusion for Low-Dose CT Denoising}
+
+\maketitle
+
+\begin{abstract}
+Reducing radiation dose in computed tomography (CT) increases quantum Poisson noise and streak artifacts after filtered back-projection (FBP), creating a delicate trade-off between over-smoothing fine anatomical vessels in pixel regression and risking generative hallucinations in diffusion models. This study presents \textit{MedRestore Gen}, a strictly controlled, from-scratch evaluation comparing three conditional diffusion formulations---(A) direct conditional DDPM, (B) residual conditional diffusion predicting the correction $r_0 = x_0 - y$, and (C) Sobel edge-constrained residual diffusion---against two non-generative baselines sharing the exact training budget and backbone capacity: validation-tuned Non-Local Means (NLM) and direct $L_1$ U-Net regression. Using the officially permitted LIDC-IDRI fallback cohort (25 patients, 4,409 raw DICOM slices) under a strict leakage-free patient split (17 train / 3 validation / 5 test) and dual-dose Radon--Poisson sinogram simulation, we engineer a unified 23.98M-parameter \texttt{SharedUNet} featuring sinusoidal timestep injection and a 4-head bottleneck self-attention module. On the held-out 5-patient test cohort (95\% patient bootstrap confidence intervals), residual diffusion (B) with deterministic DDIM-50 sampling outperforms direct DDPM (A) by $+11.59$\,dB at moderate dose ($34.60$ vs. $23.01$\,dB body-mask PSNR) and $+9.21$\,dB at low dose ($31.70$ vs. $22.49$\,dB), confirming the decisive impact of residual parameterization. Direct $L_1$ U-Net retains the highest PSNR ($39.80$\,dB / $36.14$\,dB) and lowest latency ($0.063$\,s/slice), whereas DDPM (B) achieves competitive structural similarity ($0.9611$ moderate) and contour alignment with low stochastic variance ($0.0073$--$0.0100$ std across 8 draws). Variant (C) exposed a critical numerical overflow under \texttt{float16} automatic mixed precision (AMP), diagnosed, resolved in code via \texttt{float32} Sobel gating ($\bar{\alpha}_t \ge 0.1$), and reported transparently as partial analyzed work. No diagnostic claims are made on simulated data.
+\end{abstract}
+
+\begin{IEEEkeywords}
+Low-dose CT denoising, conditional diffusion models, residual diffusion, DDIM, U-Net architecture, edge fidelity, uncertainty quantification, LIDC-IDRI.
+\end{IEEEkeywords}
+
+% =========================================================================
+\section{Introduction}
+\label{sec:intro}
+
+\IEEEPARstart{L}{ow-dose} thoracic computed tomography (CT) is essential for minimizing cumulative ionizing radiation exposure, yet lowering photon flux intensifies quantum Poisson noise in raw projection sinograms~\cite{armato2011lidc}. During reconstruction via filtered back-projection (FBP), photon starvation propagates non-stationary streak artifacts into the image domain, obscuring small pulmonary nodules, bronchial walls, and fine vascular bifurcations.
+
+Conventional spatial-domain denoisers such as Non-Local Means (NLM)~\cite{buades2005nlm} exploit patch self-similarity without training but degrade thin structural edges under severe noise. Deep supervised convolutional networks, typically U-Net~\cite{ronneberger2015unet} trained under pixel-wise $L_1$ loss, yield strong peak signal-to-noise ratio (PSNR) gains; however, point-estimate regression averages over multiple plausible high-frequency realizations, inducing subtle textural blurring. Conversely, Denoising Diffusion Probabilistic Models (DDPM)~\cite{ho2020ddpm} model full conditional distributions~\cite{saharia2023sr3}, yet face two clinical-engineering hurdles: potential hallucination of false anatomical contours and high iterative sampling latency.
+
+To rigorously disentangle these mechanisms rather than applying pretrained black-box models as-is, we design a controlled experimental framework around a single custom-built 23.98M-parameter \texttt{SharedUNet} trained strictly from scratch across identical patient splits, patch sizes ($128\times 128$), and 50-epoch compute budgets. Specifically, we test three hypotheses:
+\begin{enumerate}
+    \item \textbf{(H1)} Conditioning diffusion to predict residual noise/correction $r_0 = x_0 - y$ (Variant B) converges more reliably and surpasses direct conditional DDPM (Variant A) at equal training budget.
+    \item \textbf{(H2)} Adding an explicit differentiable Sobel gradient penalty (Variant C) suppresses false anatomical edges measured independently via a Canny detector~\cite{canny1986computational}.
+    \item \textbf{(H3)} Conditional diffusion produces sharper anatomical detail than deterministic $L_1$ regression, potentially trading slightly lower PSNR for competitive perceptual structure and quantifiable sampling uncertainty.
+\end{enumerate}
+
+% =========================================================================
+\section{Related Work}
+\label{sec:related}
+
+Non-learning restoration baselines rely on collaborative or non-local filtering~\cite{buades2005nlm}, where bandwidth calibration ($h$) governs the smoothing-versus-edge trade-off. In supervised deep learning, multi-scale skip-connected encoder--decoder architectures~\cite{ronneberger2015unet} remain the canonical backbone for biomedical image-to-image translation.
+
+Generative diffusion frameworks~\cite{ho2020ddpm} reverse a gradual Gaussian Markov noising chain, while cosine noise schedules~\cite{nichol2021improved} better preserve low- and mid-frequency anatomical structures than linear beta schedules. Image-conditioned diffusion models such as SR3~\cite{saharia2023sr3} concatenate the degraded observation with the noisy latent state at the network input. However, reconstructing an entire CT image from pure Gaussian noise over short training schedules frequently suffers from global Hounsfield drift; predicting only the residual discrepancy relative to the noisy condition eases optimization by centering the target manifold near zero. Finally, non-Markovian Denoising Diffusion Implicit Models (DDIM)~\cite{song2021ddim} compress inference from $T=1000$ steps to $S \in [10, 100]$ steps using the exact trained weights, while enabling tunable stochasticity ($\eta > 0$) to map spatial epistemic uncertainty.
+
+% =========================================================================
+\section{Data Pipeline and Simulation Protocol}
+\label{sec:data}
+
+\begin{figure*}[t]
+\centering
+\begin{tikzpicture}[
+    font=\scriptsize,
+    node distance=0.45cm and 0.38cm,
+    box/.style={rectangle, rounded corners=3pt, draw=ieeecyan!80!black, fill=slatebg, thick, minimum height=1.05cm, align=center, inner sep=4pt},
+    splitbox/.style={rectangle, rounded corners=3pt, draw=ieeeteal!85!black, fill=ieeeteal!8, thick, minimum height=1.05cm, align=center, inner sep=4pt},
+    simbox/.style={rectangle, rounded corners=3pt, draw=ieeegold!85!black, fill=ieeegold!8, thick, minimum height=1.05cm, align=center, inner sep=4pt},
+    outbox/.style={rectangle, rounded corners=3pt, draw=ieeepink!80!black, fill=ieeepink!7, thick, minimum height=1.05cm, align=center, inner sep=4pt},
+    arr/.style={-{Stealth[length=2.2mm]}, thick, draw=black!75}
+]
+\node[box, text width=2.45cm] (raw) {\textbf{Input: LIDC-IDRI}\\25 CT Patients\\4,409 Raw DICOMs\\(\texttt{idc-index 0.13.5})};
+\node[box, right=of raw, text width=2.55cm] (prep) {\textbf{HU Preprocessing}\\Slope/Intercept HU\\Clip $[-1000,1000]\!\to\![0,1]$\\Resample $256\times 256$};
+\node[box, right=of prep, text width=2.35cm] (filt) {\textbf{Slice Selection}\\$\ge 15\%$ tissue ($>-900$ HU)\\$\le 40$ useful slices/pt\\Body Mask + Lung Fill};
+\node[splitbox, right=of filt, text width=2.55cm] (split) {\textbf{Patient Split (\texttt{seed=42})}\\17 Train (3,026 raw)\\3 Val (120 useful)\\5 Test (200 useful)\\\textit{Anti-leakage pytest}};
+\node[simbox, right=of split, text width=2.75cm] (sim) {\textbf{Radon--Poisson Sim.}\\$\mu = 0.02 x$, 180 angles\\Poisson($I_0 e^{-p}$) sinogram\\Clean Ref: noiseless FBP\\$I_0\in\{3{\times}10^4, 5{\times}10^3\}$};
+
+\node[box, below=0.75cm of sim, text width=2.75cm] (cache) {\textbf{Cached Pairs (\texttt{.npz})}\\Per-patient float32:\\\texttt{clean}, \texttt{noisy\_moderate},\\\texttt{noisy\_low}};
+\node[splitbox, left=0.55cm of cache, text width=2.85cm] (patch) {\textbf{Train / Inference Inputs}\\Train: $128{\times}128$ random crops\\(Batch 16, 50 epochs)\\Infer: Full $256{\times}256$ slice};
+\node[outbox, left=0.55cm of patch, text width=3.15cm] (outputs) {\textbf{Model Outputs}\\Restored slice $\hat{x}\in[0,1]$\\8-draw DDIM-25 ($\eta{=}0.5$)\\Variance / Uncertainty Map};
+\node[outbox, left=0.55cm of outputs, text width=3.45cm] (eval) {\textbf{Unbiased Evaluation}\\PSNR / SSIM (Full \& Body)\\Val-calibrated Canny ($d{=}2$\,px)\\95\% Patient Bootstrap CI ($n{=}5$)};
+
+\draw[arr] (raw) -- (prep);
+\draw[arr] (prep) -- (filt);
+\draw[arr] (filt) -- (split);
+\draw[arr] (split) -- (sim);
+\draw[arr] (sim) -- (cache);
+\draw[arr] (cache) -- (patch);
+\draw[arr] (patch) -- (outputs);
+\draw[arr] (outputs) -- (eval);
+\end{tikzpicture}
+\caption{End-to-end data processing, physical Radon--Poisson simulation, caching, model input/output flow, and leakage-free evaluation pipeline.}
+\label{fig:data_pipeline}
+\end{figure*}
+
+\subsection{Authorized Fallback Cohort and Leakage-Free Splitting}
+Because access approval for the primary clinical \textit{LDCT-and-Projection-Data} repository could not be obtained within the project schedule, this work adopts the officially authorized fallback dataset: the open-access \textbf{LIDC-IDRI} collection~\cite{armato2011lidc,armato2015lidcdata}, retrieved via NCI Imaging Data Commons (\texttt{idc-index 0.13.5})~\cite{fedorov2021idc}. Selecting the first 25 distinct patients sorted deterministically by \texttt{PatientID} and \texttt{SeriesInstanceUID} (\texttt{LIDC-IDRI-0001} to \texttt{0025}, one original CT series per patient, $\ge 40$ instances) yields 4,409 raw DICOM slices ($2.32$\,GB).
+
+As illustrated in Fig.~\ref{fig:data_pipeline}, dataset partitioning was performed strictly at the \textbf{patient level} prior to generating noisy pairs and frozen in a versioned manifest (\texttt{data/metadata/splits.csv}, \texttt{seed=42}):
+\begin{itemize}
+    \item \textbf{Training (17 patients):} 3,026 raw slices ($\le 40$ useful slices/patient).
+    \item \textbf{Validation (3 patients):} \texttt{LIDC-IDRI-0003}, \texttt{0015}, \texttt{0024} (482 raw slices $\to$ 120 useful slices; 240 dose pairs).
+    \item \textbf{Held-out Test (5 patients):} \texttt{LIDC-IDRI-0002}, \texttt{0005}, \texttt{0009}, \texttt{0014}, \texttt{0023} (901 raw slices $\to$ 200 useful slices; 400 dose pairs).
+\end{itemize}
+Automated \texttt{pytest} guards enforce zero patient overlap across partitions. The test set remained strictly locked until final Phase 3 evaluation.
+
+\subsection{Preprocessing, Radon--Poisson Noise, and Input--Output Contract}
+Each DICOM series is ordered along the axial coordinate, rescaled to Hounsfield Units ($\mathrm{HU} = \mathrm{pixel} \times \mathrm{RescaleSlope} + \mathrm{RescaleIntercept}$), clipped to a fixed lung/mediastinum window $[-1000, 1000]$\,HU, linearly normalized to $[0, 1]$ (\texttt{data\_range = 1.0}), and bilinearly resampled to $256\times 256$. Near-empty end-of-scan slices ($<15\%$ body tissue $>-900$\,HU or $\sigma \le 20$\,HU) are discarded, retaining up to 40 uniformly spaced useful axial slices per patient. A binary morphological body mask (thresholded $>-900$\,HU with pulmonary cavity filling) is stored to report tissue-specific metrics uninflated by surrounding exterior air.
+
+To simulate realistic quantum photon starvation rather than spatially uncorrelated additive Gaussian noise, normalized slices are converted to linear attenuation coefficients $\mu = 0.02\,x_{\mathrm{norm}}$, Radon-transformed across $180$ projection angles over $[0^\circ, 180^\circ)$, corrupted by independent sinogram Poisson counts $N \sim \mathrm{Poisson}(I_0 \exp(-p))$ with $\tilde{p} = -\ln(\max(N,1)/I_0)$, and reconstructed via ramp-filtered FBP. Critically, to isolate noise removal from FBP discretization artifacts, the clean target $x$ is defined as the \textbf{noiseless FBP reconstruction} of the same Radon operator. Calibrating photon flux $I_0$ on the central slice of training patient \texttt{LIDC-IDRI-0001} established two distinct operating regimes:
+\begin{itemize}
+    \item \textbf{Moderate dose ($I_0 = 3.0\times 10^4$):} input PSNR $33.50$\,dB, SSIM $0.7908$;
+    \item \textbf{Low dose ($I_0 = 5.0\times 10^3$):} input PSNR $26.14$\,dB, SSIM $0.4656$.
+\end{itemize}
+During training, paired crops of $128\times 128$ are sampled on the fly; at inference, the fully convolutional design directly ingests full $256\times 256$ slices and outputs restored reconstructions $\hat{x}\in[0,1]$ along with 8-draw stochastic variance maps. It is explicitly stated that 2D parallel-beam Radon--Poisson simulation does not capture 3D helical cone-beam physics, detector electronic noise, or beam hardening of clinical low-dose scans.
+
+% =========================================================================
+\section{Proposed Solution and Engineered Architectures}
+\label{sec:architecture}
+
+Rather than applying an off-the-shelf image-generation network unchanged, we engineered and manipulated our neural backbone (\texttt{src/models/unet.py}) and diffusion wrapper (\texttt{src/models/diffusion.py}) directly so that all generative and non-generative paradigms share an identical parameter budget and multi-scale receptive field. Fig.~\ref{fig:arch_schema} depicts the resulting modular architecture.
+
+\begin{figure*}[t]
+\centering
+\begin{tikzpicture}[
+    font=\scriptsize,
+    blk/.style={rectangle, rounded corners=2.5pt, draw=ieeecyan!85!black, fill=slatebg, thick, align=center, inner sep=3.5pt, minimum height=0.72cm},
+    att/.style={rectangle, rounded corners=2.5pt, draw=ieeepink!85!black, fill=ieeepink!10, thick, align=center, inner sep=3.5pt, minimum height=0.72cm},
+    cond/.style={rectangle, rounded corners=2.5pt, draw=ieeeteal!85!black, fill=ieeeteal!10, thick, align=center, inner sep=3.5pt, minimum height=0.68cm},
+    lossbox/.style={rectangle, rounded corners=2.5pt, draw=ieeegold!85!black, fill=ieeegold!10, thick, align=center, inner sep=3.5pt, minimum height=0.72cm},
+    arr/.style={-{Stealth[length=2mm]}, thick, draw=black!75},
+    skip/.style={-{Stealth[length=1.8mm]}, dashed, thick, draw=ieeecyan!70!black}
+]
+% SharedUNet Spine (top half)
+\node[cond, text width=2.45cm] (inp) {\textbf{Modified Input Head}\\L1: $y$ (\texttt{in=1})\\Diff: $[s_t, y]$ (\texttt{in=2})\\{\tiny $23.984\text{M}$ vs $23.985\text{M}$ params}};
+\node[blk, right=0.30cm of inp, text width=1.8cm] (enc1) {\textbf{Enc. L1--L2}\\$64\!\to\!128$ ch\\$2{\times}\text{ResBlock}$};
+\node[blk, right=0.28cm of enc1, text width=1.8cm] (enc2) {\textbf{Enc. L3--L4}\\$256\!\to\!256$ ch\\Stride-2 Conv};
+\node[att, right=0.30cm of enc2, text width=2.25cm] (mid) {\textbf{Bottleneck}\\$\text{ResBlock} \to$ \textbf{4-Head}\\\textbf{SelfAttention2d}\\$\to \text{ResBlock}$ (256 ch)};
+\node[blk, right=0.28cm of mid, text width=1.85cm] (dec) {\textbf{Dec. L4--L1}\\Nearest$\times 2$+Conv\\Skip Concat};
+\node[blk, right=0.28cm of dec, text width=2.15cm] (outp) {\textbf{Out Head}\\GroupNorm(8) + SiLU\\$3{\times}3$ Conv $\to 1$ ch};
+
+% Time conditioning
+\node[cond, above=0.48cm of mid, text width=5.6cm] (temb) {\textbf{Sinusoidal Time Conditioning:} $t \to \text{SinEmb}(64) \to \text{Linear}(256) \to \text{SiLU} \to \text{Linear}(256)$ injected via projection into every ResBlock (disabled in L1)};
+
+% Connections spine
+\draw[arr] (inp) -- (enc1);
+\draw[arr] (enc1) -- (enc2);
+\draw[arr] (enc2) -- (mid);
+\draw[arr] (mid) -- (dec);
+\draw[arr] (dec) -- (outp);
+\draw[skip] (enc1.north) .. controls +(0,0.45) and +(0,0.45) .. (dec.north);
+\draw[skip] (enc2.north) .. controls +(0,0.28) and +(0,0.28) .. (dec.north west);
+\draw[arr] (temb.south) -- (mid.north);
+\draw[arr] (temb.west) -| (enc1.north);
+\draw[arr] (temb.east) -| (dec.north);
+
+% Four Architectural Formulations (bottom half)
+\node[lossbox, below=0.85cm of inp, xshift=0.9cm, text width=3.45cm] (varl1) {\textbf{Baseline: U-Net $L_1$}\\Single-pass $\hat{x} = f_\theta(y)$\\Loss: $\|\hat{x} - x\|_1$ on $[0,1]$};
+\node[lossbox, right=0.35cm of varl1, text width=3.55cm] (vara) {\textbf{Var. (A): Cond. DDPM}\\Diffuse $x_t$ from clean $x_0$\\Input $[x_t, y]$, predict $\varepsilon_\theta$\\Loss: $\text{MSE}(\varepsilon, \varepsilon_\theta)$};
+\node[lossbox, right=0.35cm of vara, text width=3.85cm] (varb) {\textbf{Var. (B): Residual Diffusion}\\Target residual $r_0 = x_0 - y$\\Diffuse $r_t$, predict $\varepsilon_\theta([r_t, y], t)$\\Recon: $\hat{x}_0 = \mathrm{clip}(y + \hat{r}_0, -1, 1)$};
+\node[lossbox, right=0.35cm of varb, text width=4.05cm, inner ysep=5pt] (varc) {\textbf{Var. (C): B + Sobel Edge}\\$\mathcal{L}_C = \mathcal{L}_B + \lambda \mathbb{E}[w_t \||\nabla \hat{x}_0|{-}|\nabla x|\|_1]$\\\textbf{AMP Fix:} \texttt{float32} Sobel +\\gate $w_t = \bar{\alpha}_t \mathbf{1}_{\{\bar{\alpha}_t \ge 0.1\}}$};
+
+\draw[arr, draw=ieeegold!85!black] (outp.south) |- ($(varc.north)+(0,0.28)$) -| (varl1.north);
+\draw[arr, draw=ieeegold!85!black] ($(varc.north)+(0,0.28)$) -| (vara.north);
+\draw[arr, draw=ieeegold!85!black] ($(varc.north)+(0,0.28)$) -| (varb.north);
+\draw[arr, draw=ieeegold!85!black] ($(varc.north)+(0,0.28)$) -- (varc.north);
+\end{tikzpicture}
+\caption{Developed \texttt{SharedUNet} architecture and structural adaptations across all four neural configurations: identical internal multi-scale ResBlocks and 4-head bottleneck self-attention isolate the algorithmic contribution of conditional residual diffusion and edge regularization.}
+\label{fig:arch_schema}
+\end{figure*}
+
+\subsection{Unified \texttt{SharedUNet} Engineering and Capacity Parity}
+To eliminate architectural confounding, we designed \texttt{SharedUNet} with four resolution stages using channel multipliers $[1, 2, 4, 4]$ from $64$ base channels ($[64, 128, 256, 256]$). Every stage deploys two residual blocks combining $8$-group \texttt{GroupNorm}, \texttt{SiLU} nonlinearity, and $3\times 3$ convolutions with linear skip projections. Rather than stacking deeper convolutions at the coarsest scale, we inserted a memory-efficient 4-head spatial \texttt{SelfAttention2d} module (\texttt{scaled\_dot\_product\_attention}) between two bottleneck \texttt{ResBlock}s to capture long-range thoracic symmetry across lungs and mediastinum. Encoder--decoder transitions use strided $3\times 3$ downsampling and nearest-neighbor $\times 2$ upsampling followed by $3\times 3$ convolutions to prevent checkerboard artifacts.
+
+The sole structural adaptation between non-generative regression and generative diffusion lies in the input stem and timestep path:
+\begin{itemize}
+    \item \textbf{U-Net $L_1$:} \texttt{in\_channels = 1} ($y \in [0,1]$), timestep MLP bypassed (\texttt{use\_time\_emb = False}), yielding \textbf{23,984,257 parameters}.
+    \item \textbf{Diffusion (A, B, C):} \texttt{in\_channels = 2} concatenating current diffusion state and condition $[s_t, y]$, sinusoidal timestep embedding ($64 \to 256 \to 256$) projected into every residual block, yielding \textbf{23,984,833 parameters} (only $+576$ input weights, $<0.003\%$ difference).
+\end{itemize}
+
+\subsection{Non-Generative Reference Baselines}
+\begin{enumerate}
+    \item \textbf{Non-Local Means (NLM):} Fast 2D patch-wise NLM~\cite{buades2005nlm} where smoothing $h = h_{\mathrm{factor}}\,\hat{\sigma}$ (wavelet-estimated noise $\hat{\sigma}$) was tuned on validation across $\{0.6, 0.8, 1.0, 1.2, 1.5, 2.0\}$, selecting $h_{\mathrm{factor}} = 2.0$ for both doses.
+    \item \textbf{Direct $L_1$ U-Net:} Trained from scratch on $128\times 128$ patches minimizing $\|f_\theta(y) - x\|_1$ over 50 epochs.
+\end{enumerate}
+
+\subsection{Conditional Diffusion Adaptations (A, B, C)}
+All diffusion models operate in $[-1, 1]$ ($x_0 = 2x-1$, $y = 2y_{01}-1$) over $T=1000$ steps under a cosine noise schedule~\cite{nichol2021improved} ($s=0.008$, $\bar{\alpha}_t = \prod_{s=1}^t (1-\beta_s)$) and exponential moving average (EMA decay $0.995$).
+\begin{itemize}
+    \item \textbf{Variant (A) --- Direct Conditional DDPM:} Corrupts the clean slice $x_t = \sqrt{\bar{\alpha}_t}\,x_0 + \sqrt{1-\bar{\alpha}_t}\,\varepsilon$ ($\varepsilon \sim \mathcal{N}(0,I)$) and minimizes noise prediction error $\mathcal{L}_A = \mathbb{E}[\|\varepsilon - \varepsilon_\theta([x_t, y], t)\|_2^2]$.
+    \item \textbf{Variant (B) --- Conditional Residual Diffusion:} Reformulates the diffusion target as the residual correction $r_0 = x_0 - y$ so $r_t = \sqrt{\bar{\alpha}_t}\,r_0 + \sqrt{1-\bar{\alpha}_t}\,\varepsilon$. At inference, denoising estimates:
+    \begin{align}
+        \hat{r}_0 &= \frac{r_t - \sqrt{1-\bar{\alpha}_t}\,\varepsilon_\theta([r_t, y], t)}{\sqrt{\bar{\alpha}_t}}, \nonumber \\
+        \hat{x}_0 &= \mathrm{clip}(y + \hat{r}_0, -1, 1).
+        \label{eq:res_recon}
+    \end{align}
+    Because $y$ already anchors global anatomy and intensity scale, the network allocates full capacity to removing high-frequency Poisson noise and FBP streaks.
+    \item \textbf{Variant (C) --- Residual + Sobel Contour Constraint:} Augments $\mathcal{L}_B$ with a differentiable Sobel gradient $L_1$ penalty between the recovered estimate $\hat{x}_0$ (mapped to $[0,1]$) and ground truth $x$:
+    \begin{equation}
+        \mathcal{L}_C = \mathcal{L}_B + \lambda\,\mathbb{E}\!\left[w_t\,\big\|\,|\nabla_{\mathrm{Sobel}}(\hat{x}_0)| - |\nabla_{\mathrm{Sobel}}(x)|\,\big\|_1\right].
+        \label{eq:loss_c}
+    \end{equation}
+\end{itemize}
+At test time, deterministic DDIM~\cite{song2021ddim} ($\eta=0$) executes $S \ll T$ reverse steps, while $8$ independent stochastic draws at DDIM-25 ($\eta=0.5$) quantify pixel-wise uncertainty.
+
+% =========================================================================
+\section{Experiments, Execution Environment, and Results}
+\label{sec:experiments}
+
+\subsection{Compute Environment and Implementation Setup}
+All heavy data-caching, 50-epoch training, ablation, and test evaluation runs executed in Kaggle GPU notebooks equipped with an NVIDIA \textbf{Tesla T4} (15\,GB VRAM active per run inside a T4$\times 2$ node, 30\,GB host RAM) running PyTorch with CUDA \texttt{float16} automatic mixed precision (\texttt{AMP}) and \texttt{GradScaler}. Every neural model trained for 50 epochs from scratch (\texttt{seed=42}, batch size 16, \texttt{AdamW} with $\mathrm{lr}=2\times 10^{-4}$, $\mathrm{weight\_decay}=10^{-4}$). Measured 50-epoch wall-clock training times were highly consistent: $32.2$\,min ($1{,}932$\,s) for U-Net $L_1$, $32.6$\,min for DDPM (A), $32.7$\,min for DDPM (B), and $31.8$\,min for DDPM (C) (plus $28.5$\,min for the $3\times 15$-epoch $\lambda$ mini-ablation). Code validation, AMP overflow root-cause debugging, unit testing (\texttt{pytest}: 16/16 passed in $142.85$\,s), and \LaTeX{} manuscript compilation were conducted locally on Windows (Python 3.13.9, MiKTeX 25.12).
+
+\subsection{Phase 1: Non-Generative Baselines (Validation)}
+Fig.~\ref{fig:p1_loss} and Fig.~\ref{fig:p1_comp} present the Phase 1 baseline captures on the 3-patient validation cohort. U-Net $L_1$ converged smoothly across 50 epochs (\texttt{train\_l1} falling from $0.061$ to $0.0095$), achieving $39.72$\,dB body PSNR ($0.9679$ SSIM) at moderate dose and $35.97$\,dB ($0.9391$ SSIM) at low dose, compared to validation-tuned NLM ($h=2.0$) at $36.88$\,dB and $32.11$\,dB, respectively (complete validation metrics appear in Appendix~\ref{app:val_tables}).
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.92\columnwidth]{figures/unet_l1_loss_curve.png}
+\caption{Phase 1 capture: U-Net $L_1$ training and validation loss convergence over 50 epochs (\texttt{seed=42}).}
+\label{fig:p1_loss}
+\end{figure}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.98\columnwidth]{figures/phase1_comparison_2doses.png}
+\caption{Phase 1 qualitative comparison on validation across moderate (top) and low (bottom) doses: noisy input, NLM ($h=2.0$), U-Net $L_1$, and clean FBP.}
+\label{fig:p1_comp}
+\end{figure}
+
+\subsection{Phase 2: DDIM Trade-Off and Conditional vs. Residual Validation}
+In Phase 2, we benchmarked DDPM (A) and (B) across $S \in \{10, 25, 50, 100\}$ DDIM steps on 30 stratified validation slices per dose (Table~\ref{tab:ddim_ablation}). Increasing from 25 to 50 steps improves DDPM (B) body PSNR by $+2.11$\,dB at moderate dose ($32.21 \to 34.32$\,dB), whereas doubling latency to 100 steps ($5.32$\,s/slice) yields only $+0.0024$ moderate / $+0.0066$ low body SSIM gain. Hence, \textbf{DDIM-50} ($2.64$\,s/slice) was locked on validation prior to opening the test set. Fig.~\ref{fig:p2_loss} and Fig.~\ref{fig:p2_comp} reveal that although training MSE trajectories look superficially close, only residual DDPM (B) achieves clean contrast without global intensity drift; DDPM (A) triggered the Phase 2 fallback alert ($23.48$\,dB average body PSNR vs. noisy $27.10$\,dB), whereas DDPM (B) validated keeping full $256\times 256$ resolution.
+
+\begin{table}[t]
+\centering
+\caption{Phase 2 DDIM Quality/Latency Trade-Off on Validation (30 Slices/Dose, Tesla T4, Body Mask).}
+\label{tab:ddim_ablation}
+\scriptsize
+\setlength{\tabcolsep}{2.4pt}
+\begin{tabular}{@{}llccccc@{}}
+\toprule
+Var. & Steps & Lat. (s) & $\text{PSNR}_{\text{b}}$ Mod & $\text{SSIM}_{\text{b}}$ Mod & $\text{PSNR}_{\text{b}}$ Low & $\text{SSIM}_{\text{b}}$ Low \\
+\midrule
+DDPM A & 10  & 0.4866 & 19.25 & 0.6050 & 19.15 & 0.5868 \\
+DDPM A & 25  & 1.2376 & 21.18 & 0.6435 & 20.83 & 0.6236 \\
+DDPM A & 50  & 2.5324 & 21.88 & 0.6565 & 21.36 & 0.6338 \\
+DDPM A & 100 & 5.2048 & 22.57 & 0.6703 & 21.87 & 0.6447 \\
+\midrule
+DDPM B & 10  & 0.5320 & 26.74 & 0.9010 & 24.85 & 0.7998 \\
+DDPM B & 25  & 1.3325 & 32.21 & 0.9505 & 29.63 & 0.8887 \\
+\textbf{DDPM B} & \textbf{50} & \textbf{2.6421} & \textbf{34.32} & \textbf{0.9580} & \textbf{31.41} & \textbf{0.9065} \\
+DDPM B & 100 & 5.3192 & 35.45 & 0.9604 & 32.34 & 0.9131 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.92\columnwidth]{figures/phase2_loss_curves.png}
+\caption{Phase 2 capture: MSE convergence over 50 epochs comparing direct DDPM (A) vs. residual DDPM (B).}
+\label{fig:p2_loss}
+\end{figure}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.98\columnwidth]{figures/phase2_comparison_2doses.png}
+\caption{Phase 2 validation slice comparison across all baselines and diffusion A/B at DDIM-50.}
+\label{fig:p2_comp}
+\end{figure}
+
+\subsection{Phase 3: Held-Out Test Results and 95\% Patient Bootstrap CI}
+Table~\ref{tab:test_final} and Fig.~\ref{fig:bootstrap_ci} summarize final evaluations on the 5 unseen test patients (200 slices per dose; 2,000 patient-level bootstrap resamples; Canny detector calibrated independently on validation at $\sigma=1.2$, thresholds $0.10/0.25$, tolerance $d=2$\,px).
+
+\begin{table*}[t]
+\centering
+\caption{Phase 3 Final Test Set Quantitative Comparison ($n=5$ Unseen Patients, 200 Slices/Dose, 95\% Patient Bootstrap CI, \texttt{data\_range=1.0}).}
+\label{tab:test_final}
+\footnotesize
+\setlength{\tabcolsep}{4.5pt}
+\begin{tabular}{llcccccc}
+\toprule
+Dose & Method & $\text{PSNR}_{\text{full}}$ (dB) & $\text{PSNR}_{\text{body}}$ [95\% CI] & $\text{SSIM}_{\text{body}}$ & False Contour Rate [95\% CI] & Contour Err (px) & Contour F1 \\
+\midrule
+Moderate & Noisy Input & 33.16 & 31.40 [30.98, 31.96] & 0.7754 & 0.0349 [0.0199, 0.0500] & 0.2736 & 0.9728 \\
+Moderate & NLM ($h=2.0$) & 38.88 & 37.25 [37.08, 37.43] & 0.9424 & \textbf{0.0061} [0.0037, 0.0095] & 0.4170 & 0.9590 \\
+Moderate & \textbf{U-Net $L_1$} & \textbf{41.71} & \textbf{39.80} [39.45, 40.03] & \textbf{0.9688} & 0.0180 [0.0109, 0.0251] & \textbf{0.2012} & \textbf{0.9807} \\
+Moderate & DDPM A (DDIM-50) & 21.55 & 23.01 [21.83, 24.00] & 0.7083 & 0.0823 [0.0698, 0.0947] & 0.5698 & 0.9407 \\
+Moderate & DDPM B (DDIM-50) & 33.78 & 34.60 [34.02, 35.05] & 0.9611 & 0.0196 [0.0092, 0.0310] & 0.2271 & 0.9783 \\
+Moderate & DDPM C$^\dagger$ (DDIM-50) & 4.47 & 5.43 [5.36, 5.51] & 0.0052 & 0.6741 [0.6207, 0.7107] & 3.4773 & 0.4867 \\
+\midrule
+Low & Noisy Input & 25.59 & 23.76 [23.33, 24.32] & 0.4951 & 0.2696 [0.1554, 0.3565] & 1.6868 & 0.8221 \\
+Low & NLM ($h=2.0$) & 33.42 & 32.33 [32.20, 32.48] & 0.8638 & \textbf{0.0022} [0.0015, 0.0030] & 1.2273 & 0.8781 \\
+Low & \textbf{U-Net $L_1$} & \textbf{38.43} & \textbf{36.14} [35.90, 36.28] & \textbf{0.9405} & 0.0257 [0.0150, 0.0364] & \textbf{0.3995} & \textbf{0.9634} \\
+Low & DDPM A (DDIM-50) & 21.27 & 22.49 [21.45, 23.37] & 0.6846 & 0.1030 [0.0852, 0.1198] & 0.7594 & 0.9203 \\
+Low & DDPM B (DDIM-50) & 31.07 & 31.70 [31.41, 31.93] & 0.9094 & 0.0445 [0.0292, 0.0598] & 0.4410 & 0.9571 \\
+Low & DDPM C$^\dagger$ (DDIM-50) & 4.47 & 5.43 [5.36, 5.51] & 0.0052 & 0.6741 [0.6208, 0.7106] & 3.4774 & 0.4867 \\
+\bottomrule
+\multicolumn{8}{l}{\scriptsize $^\dagger$Partial analyzed work: weights frozen during Kaggle run due to AMP \texttt{float16} \texttt{GradScaler} overflow (fixed locally in \texttt{e600919}; see Section~\ref{sec:var_c_postmortem} and Appendix~\ref{app:var_c}).}
+\end{tabular}
+\end{table*}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.95\textwidth]{figures/phase3_bootstrap_ci_plots.png}
+\caption{Phase 3 test set metrics with 95\% patient bootstrap confidence intervals ($n=5$ patients) for body PSNR, body SSIM, and Canny false-contour rate.}
+\label{fig:bootstrap_ci}
+\end{figure*}
+
+Qualitative lung zooms (Fig.~\ref{fig:p3_zooms}), absolute error and 8-draw uncertainty maps (Fig.~\ref{fig:p3_err_var}), and Canny edge overlays (Fig.~\ref{fig:p3_canny}) corroborate the quantitative trends. Across 8 stochastic DDIM-25 draws ($\eta=0.5$, 4 slices/patient), residual DDPM (B) exhibits remarkably low spatial variance within the body mask: mean standard deviation $0.00728$ (variance $6.7\times 10^{-5}$) at moderate dose and $0.00999$ (variance $1.19\times 10^{-4}$) at low dose, tightly localized along sharp vascular boundaries.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.96\textwidth]{figures/phase3_test_comparison_zooms.png}
+\caption{Phase 3 test set visual comparison and pulmonary vessel zooms across moderate and low simulated doses.}
+\label{fig:p3_zooms}
+\end{figure*}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.96\textwidth]{figures/phase3_error_and_variance_maps.png}
+\caption{Phase 3 absolute error maps ($|\hat{x}-x|$) and 8-draw stochastic standard deviation maps (DDIM-25, $\eta=0.5$) on a held-out test slice.}
+\label{fig:p3_err_var}
+\end{figure*}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.98\columnwidth]{figures/phase3_canny_false_contours.png}
+\caption{Phase 3 Canny edge overlay on test lung region (green: true edges within $d=2$\,px; red: false contours).}
+\label{fig:p3_canny}
+\end{figure}
+
+\subsection{Variant (C) Ablation and Numerical Failure Post-Mortem}
+\label{sec:var_c_postmortem}
+A 15-epoch validation grid search over $\lambda \in \{0.05, 0.20, 0.50\}$ produced identical collapsed scores across all three settings ($\text{PSNR}_{\text{body}} = 5.4979$\,dB, $\text{SSIM}_{\text{body}} = 0.0052$, false-contour rate $0.7052$, contour F1 $0.4523$), while the 50-epoch training curve (Fig.~\ref{fig:p3_closs}) locked at constant \texttt{val\_mse = 1.17612} from Epoch 1 through Epoch 50. Fig.~\ref{fig:p3_ablation} and Fig.~\ref{fig:p3_cases} depict the identical ablation plateau and frozen noise outputs across best/worst test slices.
+
+Root-cause inspection traced this behavior to mixed-precision \texttt{float16} overflow: evaluating Eq.~\eqref{eq:res_recon} divides by $\sqrt{\bar{\alpha}_t} \to 0$ near $t \to T$, amplifying backpropagated Sobel gradients in Eq.~\eqref{eq:loss_c} to \texttt{Inf/NaN} at step 1, forcing \texttt{torch.amp.GradScaler} to skip 100\% of weight updates. We resolved and verified this bug locally (commit \texttt{e600919}) by evaluating $\hat{x}_0$ and Sobel gradients in \texttt{float32} outside autocast and gating the contour term with $w_t = \bar{\alpha}_t \mathbf{1}_{\{\bar{\alpha}_t \ge 0.1\}}$ (Appendix~\ref{app:var_c}), achieving \texttt{0} NaNs across all 16 \texttt{pytest} checks. Due to pre-defense compute/time limits, Kaggle 50-epoch retraining was omitted and Variant (C) is transparently documented as partial analyzed work.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.90\columnwidth]{figures/phase3_c_loss_curve.png}
+\caption{Phase 3 Variant (C) loss capture: flat validation MSE (\texttt{1.17612} across all 50 epochs) proving skipped optimizer updates under \texttt{float16} AMP.}
+\label{fig:p3_closs}
+\end{figure}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.98\columnwidth]{figures/lambda_ablation_val.png}
+\caption{Phase 3 Variant (C) 15-epoch $\lambda$ ablation on validation showing identical frozen outputs across $\lambda \in \{0.05, 0.20, 0.50\}$.}
+\label{fig:p3_ablation}
+\end{figure}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.98\columnwidth]{figures/phase3_success_and_failure_cases.png}
+\caption{Best- and worst-PSNR test slices evaluated on the frozen Variant (C) checkpoint ($\sim 5$--$6$\,dB) contrasted against U-Net $L_1$ and clean FBP.}
+\label{fig:p3_cases}
+\end{figure}
+
+% =========================================================================
+\section{Discussion}
+\label{sec:discussion}
+
+\subsection{Evaluation of Scientific Hypotheses}
+\begin{itemize}
+    \item \textbf{(H1) Strongly Confirmed:} Residual conditioning (DDPM B) improves test body PSNR over direct DDPM (A) by $+11.59$\,dB (non-overlapping 95\% CI $[34.02, 35.05]$ vs. $[21.83, 24.00]$) at moderate dose and $+9.21$\,dB ($[31.41, 31.93]$ vs. $[21.45, 23.37]$) at low dose, while cutting false contours from $8.23\%$--$10.30\%$ down to $1.96\%$--$4.45\%$. Centering the diffusion target on $r_0 = x_0 - y$ removes global luminance variance when training from scratch on $128\times 128$ crops for 50 epochs.
+    \item \textbf{(H2) Statistically Unresolved on GPU:} Because \texttt{GradScaler} locked Variant (C) weights at initialization on Kaggle, (H2) cannot be empirically confirmed without re-running the stabilized \texttt{float32}-gated implementation.
+    \item \textbf{(H3) Confirmed with Nuance:} Direct U-Net $L_1$ achieves higher pixel fidelity ($+5.20$\,dB / $+4.44$\,dB over DDPM B) and $40\times$ faster inference ($0.063$\,s vs. $2.53$\,s/slice). However, DDPM (B) matches U-Net $L_1$ closely in moderate-dose body SSIM ($0.9611$ vs. $0.9688$) and contour F1 ($0.9783$ vs. $0.9807$), overlapping in false-contour 95\% CI ($[0.92\%, 3.10\%]$ vs. $[1.09\%, 2.51\%]$) while preserving subtle vascular sharpness and providing uncertainty maps.
+\end{itemize}
+
+\subsection{Baselines Trade-Off: Why NLM Misleads on False Contours Alone}
+Although NLM achieves the lowest false-contour rate ($0.22\%$ at low dose), inspecting its symmetric contour Chamfer error ($1.227$\,px vs. $0.400$\,px for $L_1$ and $0.441$\,px for DDPM B) and lower contour F1 ($0.8781$) reveals severe over-smoothing: NLM suppresses noise-induced false edges primarily by erasing genuine anatomical borders. Evaluating false-contour rate jointly with bidirectional contour error and F1 is therefore indispensable.
+
+\subsection{Limitations and Scope}
+Key declared limitations include: (i) single random seed (\texttt{seed=42}) across diffusion and $L_1$ runs; (ii) small 5-patient test cohort producing wider bootstrap CIs on edge rates; (iii) simplified 2D Radon--Poisson simulation on LIDC-IDRI rather than clinical paired LDCT acquisitions; (iv) zero diagnostic or radiological validation; and (v) un-retrained GPU weights for stabilized Variant (C).
+
+% =========================================================================
+\section{Conclusion}
+\label{sec:conclusion}
+
+Through a leakage-free, parameter-matched evaluation built from scratch on a 23.98M-parameter \texttt{SharedUNet}, we demonstrated that \textbf{residual conditional parameterization (DDPM B)} with \textbf{DDIM-50} sampling resolves the instability of direct conditional DDPM (A), gaining $+9.21$ to $+11.59$\,dB on held-out patients while exhibiting sub-0.01 stochastic standard deviation. For strict latency or pixel-fidelity requirements, direct $L_1$ regression remains superior, whereas residual diffusion offers crisp vascular preservation and interpretable spatial uncertainty. Future work will retrain the stabilized \texttt{float32}-gated Sobel Variant (C) over multiple seeds and evaluate generalization on real clinical low-dose CT scans.
+
+% =========================================================================
+\section*{Acknowledgment and Contributions}
+R. Outkida managed repository engineering, Kaggle dataset acquisition/caching, GPU training/evaluation notebooks (Phases 1--3), and figure curation. N. Ettaoussi led experimental protocol verification, leakage-free splitting, quantitative bootstrap/Canny analysis, architectural documentation, and defense preparation. Generative AI assistance (coding and editorial tooling) was used to accelerate Python modularization, unit-test authoring, AMP bug diagnosis, and \LaTeX{} formatting; all code, hyperparameters, Kaggle runs, and analyses were verified by both authors as declared in \texttt{README.md}.
+
+% =========================================================================
+\appendices
+
+\section{Hyperparameters, Phase 1--2 Validation Metrics, and Canny Calibration}
+\label{app:val_tables}
+
+Table~\ref{tab:app_hparams} consolidates architectural and optimization hyperparameters, Table~\ref{tab:app_p2_val} summarizes per-patient validation performance prior to test evaluation, and Table~\ref{tab:app_canny_cal} documents the validation-only Canny calibration sweep choosing $\sigma=1.2$, thresholds $(0.10, 0.25)$ (reference body edge density $0.0775$).
+
+\begin{table}[h]
+\centering
+\caption{Complete Training, Architecture, and Inference Hyperparameters.}
+\label{tab:app_hparams}
+\scriptsize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}lp{5.3cm}@{}}
+\toprule
+Parameter & Value / Specification \\
+\midrule
+Backbone Architecture & \texttt{SharedUNet} (base=64, mults=[1,2,4,4], 2 ResBlocks) \\
+Bottleneck Attention & \texttt{SelfAttention2d}, 4 heads, GroupNorm(8), SiLU \\
+Parameter Count & 23,984,257 (U-Net $L_1$) / 23,984,833 (DDPM A/B/C) \\
+Patch / Inference Size & $128\times 128$ random crops (train) / $256\times 256$ full (eval) \\
+Optimization & AdamW, $\mathrm{lr}=2\times 10^{-4}$, $\mathrm{wd}=10^{-4}$, batch=16, 50 epochs \\
+Diffusion Schedule & $T=1000$, cosine ($s=0.008$), EMA $0.995$, DDIM-50 ($\eta=0$) \\
+Variance Maps & 8 draws/slice, DDIM-25 ($\eta=0.5$), 4 slices/test patient \\
+HU Window / Target & $[-1000, 1000] \to [0, 1]$ (L1/eval) \& $[-1, 1]$ (diffusion) \\
+Bootstrap / Seed & $B=2{,}000$ patient resamples (95\% CI), \texttt{seed=42} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[h]
+\centering
+\caption{Phase 1--2 Validation Set Metrics ($n=3$ Patients, 120 Slices/Dose).}
+\label{tab:app_p2_val}
+\scriptsize
+\setlength{\tabcolsep}{2.2pt}
+\begin{tabular}{@{}llcccc@{}}
+\toprule
+Dose & Method & $\text{PSNR}_{\text{full}}$ (std) & $\text{SSIM}_{\text{full}}$ & $\text{PSNR}_{\text{body}}$ (std) & $\text{SSIM}_{\text{body}}$ \\
+\midrule
+Mod. & Noisy & 32.55 (0.86) & 0.7458 & 30.92 (0.68) & 0.7601 \\
+Mod. & NLM ($h=2.0$) & 38.41 (0.33) & 0.8947 & 36.88 (0.07) & 0.9380 \\
+Mod. & U-Net $L_1$ & 41.48 (0.26) & 0.9653 & 39.72 (0.08) & 0.9679 \\
+Mod. & DDPM A (50) & 22.43 (1.30) & 0.5031 & 23.82 (1.21) & 0.7295 \\
+Mod. & DDPM B (50) & 34.18 (0.60) & 0.7754 & 34.93 (0.57) & 0.9598 \\
+\midrule
+Low & Noisy & 24.98 (0.93) & 0.4037 & 23.29 (0.73) & 0.4693 \\
+Low & NLM ($h=2.0$) & 32.88 (0.46) & 0.7263 & 32.11 (0.42) & 0.8569 \\
+Low & U-Net $L_1$ & 38.10 (0.33) & 0.9429 & 35.97 (0.08) & 0.9391 \\
+Low & DDPM A (50) & 22.02 (1.18) & 0.4848 & 23.14 (1.03) & 0.7000 \\
+Low & DDPM B (50) & 31.28 (0.37) & 0.7089 & 31.75 (0.22) & 0.9095 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[h]
+\centering
+\caption{Validation Canny Threshold Calibration ($\sigma=1.2$, $d=2$\,px).}
+\label{tab:app_canny_cal}
+\scriptsize
+\begin{tabular}{cccc}
+\toprule
+Low Thresh. & High Thresh. & Body Edge Density & Selected \\
+\midrule
+0.05 & 0.15 & 0.1055 & No \\
+0.08 & 0.20 & 0.0825 & No \\
+\textbf{0.10} & \textbf{0.25} & \textbf{0.0775} & \textbf{Yes} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Patient Cohort Partition and Per-Patient Test Breakdown}
+\label{app:cohort}
+The frozen \texttt{splits.csv} partition assigns \texttt{train} (17): \texttt{0001, 0004, 0006, 0007, 0008, 0010, 0011, 0012, 0013, 0016, 0017, 0018, 0019, 0020, 0021, 0022, 0025}; \texttt{val} (3): \texttt{0003, 0015, 0024}; and \texttt{test} (5): \texttt{0002, 0005, 0009, 0014, 0023}. Table~\ref{tab:app_per_patient} breaks down individual test patient performance for our primary baselines and DDPM (B), confirming consistent superiority over (A) across every single held-out patient.
+
+\begin{table}[h]
+\centering
+\caption{Per-Patient Test Body PSNR (dB) and Contour F1 Across All 5 Held-Out Patients (U-Net $L_1$ vs. DDPM A vs. DDPM B).}
+\label{tab:app_per_patient}
+\scriptsize
+\setlength{\tabcolsep}{2.0pt}
+\begin{tabular}{@{}llcccc@{}}
+\toprule
+Dose & Patient ID & Noisy & U-Net $L_1$ (F1) & DDPM A & DDPM B (F1) \\
+\midrule
+Mod. & \texttt{LIDC-IDRI-0002} & 31.23 & 39.91 (0.983) & 23.71 & 34.90 (0.985) \\
+Mod. & \texttt{LIDC-IDRI-0005} & 31.01 & 40.04 (0.972) & 24.02 & 34.95 (0.967) \\
+Mod. & \texttt{LIDC-IDRI-0009} & 32.45 & 39.12 (0.994) & 21.00 & 33.46 (0.994) \\
+Mod. & \texttt{LIDC-IDRI-0014} & 31.55 & 39.85 (0.986) & 22.11 & 34.44 (0.984) \\
+Mod. & \texttt{LIDC-IDRI-0023} & 30.79 & 40.09 (0.968) & 24.22 & 35.26 (0.961) \\
+\midrule
+Low  & \texttt{LIDC-IDRI-0002} & 23.63 & 36.27 (0.968) & 23.10 & 31.89 (0.964) \\
+Low  & \texttt{LIDC-IDRI-0005} & 23.36 & 36.27 (0.939) & 23.40 & 31.84 (0.937) \\
+Low  & \texttt{LIDC-IDRI-0009} & 24.79 & 35.67 (0.989) & 20.72 & 31.15 (0.986) \\
+Low  & \texttt{LIDC-IDRI-0014} & 23.89 & 36.17 (0.974) & 21.67 & 31.61 (0.965) \\
+Low  & \texttt{LIDC-IDRI-0023} & 23.13 & 36.30 (0.946) & 23.53 & 32.01 (0.934) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Mathematical Stabilization of Variant (C) Under AMP}
+\label{app:var_c}
+During mixed-precision training, the single-step estimate $\hat{r}_0$ scales with $1/\sqrt{\bar{\alpha}_t}$ in Eq.~\eqref{eq:res_recon}. Under cosine scheduling at $T=1000$, $\bar{\alpha}_{999} \approx 2.5\times 10^{-9}$ ($\sqrt{\bar{\alpha}_{999}} \approx 5\times 10^{-5}$), so the derivative $\partial \mathcal{L}_{\mathrm{Sobel}}/\partial \varepsilon_\theta$ contains a factor $\propto 1/\sqrt{\bar{\alpha}_t} \approx 2\times 10^4$ before \texttt{GradScaler} multiplies by its initial scale $2^{16}=65{,}536$, exceeding the finite \texttt{float16} ceiling ($65{,}504$). Our verified fix (\texttt{e600919}) enforces:
+\begin{enumerate}
+    \item Disabling \texttt{torch.amp.autocast} during $\hat{x}_0$ reconstruction and \texttt{SobelEdgeLoss} evaluation (\texttt{float32} arithmetic);
+    \item Replacing smooth weighting $w_t=\bar{\alpha}_t$ with hard signal-dominant gating $w_t = \bar{\alpha}_t\,\mathbf{1}_{\{\bar{\alpha}_t \ge 0.1\}}$, zeroing gradient flow through the edge term whenever $\sqrt{\bar{\alpha}_t} < 0.316$.
+\end{enumerate}
+Unit tests (\texttt{test\_variant\_c\_amp\_float16\_no\_nan} in \texttt{tests/test\_phase3.py}) verify zero \texttt{NaN/Inf} gradients under CUDA/CPU AMP stress even at $t = T - 1$.
+
+\bibliographystyle{IEEEtran}
+\bibliography{refs}
+
+\end{document}
