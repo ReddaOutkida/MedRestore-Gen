@@ -1,4 +1,4 @@
-"""Entraînement des modèles de diffusion conditionnelle (A) et résiduelle (B)."""
+"""Entraînement des modèles de diffusion conditionnelle (A), résiduelle (B) et contours (C)."""
 
 from __future__ import annotations
 
@@ -105,11 +105,13 @@ def save_checkpoint(
     gpu_seconds: float,
     history: list[dict],
     variant: str,
+    lambda_edge: float = 0.0,
 ) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     torch.save(
         {
             "variant": variant,
+            "lambda_edge": lambda_edge,
             "epoch": epoch,
             "model_state": model.state_dict(),
             "ema_state": ema_model.state_dict(),
@@ -129,10 +131,13 @@ def train_diffusion(
     fast_dev_run: bool = False,
     seed_override: int | None = None,
     cache_dir_override: str | None = None,
-) -> None:
+    lambda_edge_override: float | None = None,
+    epochs_override: int | None = None,
+    run_name_override: str | None = None,
+) -> Path:
     variant = variant.upper()
-    if variant not in ("A", "B"):
-        raise ValueError(f"Variante invalide : {variant} (attendu 'A' ou 'B')")
+    if variant not in ("A", "B", "C"):
+        raise ValueError(f"Variante invalide : {variant} (attendu 'A', 'B' ou 'C')")
 
     with open(config_path, "r", encoding="utf-8") as f:
         cfg = yaml.safe_load(f)
@@ -143,7 +148,11 @@ def train_diffusion(
     dev_cfg = cfg.get("fast_dev_run", {})
     use_dev = fast_dev_run or bool(dev_cfg.get("enabled", False))
     max_patients = int(dev_cfg.get("num_patients", 2)) if use_dev else None
-    epochs = int(dev_cfg.get("epochs", 1)) if use_dev else int(cfg["training"]["epochs"])
+    epochs = (
+        int(dev_cfg.get("epochs", 1))
+        if use_dev
+        else int(epochs_override if epochs_override is not None else cfg["training"]["epochs"])
+    )
 
     data_cfg = cfg["data"]
     cache_dir = cache_dir_override if cache_dir_override is not None else data_cfg["cache_dir"]
@@ -197,11 +206,20 @@ def train_diffusion(
     ).to(device)
 
     diff_cfg = cfg["diffusion"]
+    lambda_edge = (
+        float(lambda_edge_override)
+        if lambda_edge_override is not None
+        else float(diff_cfg.get("lambda_edge", 0.0))
+    )
+    if variant != "C":
+        lambda_edge = 0.0
+
     diffusion = ConditionalDiffusion(
         unet=unet,
         variant=variant,
         timesteps=int(diff_cfg["timesteps"]),
         schedule=str(diff_cfg["schedule"]),
+        lambda_edge=lambda_edge,
     ).to(device)
 
     ema_unet = copy.deepcopy(unet).to(device)
@@ -211,6 +229,7 @@ def train_diffusion(
         variant=variant,
         timesteps=int(diff_cfg["timesteps"]),
         schedule=str(diff_cfg["schedule"]),
+        lambda_edge=lambda_edge,
     ).to(device)
 
     optimizer = torch.optim.AdamW(
@@ -220,10 +239,15 @@ def train_diffusion(
     )
     scaler = torch.amp.GradScaler("cuda", enabled=use_amp)
 
+    default_name = f"variant_{variant}_seed_{seed}"
+    if variant == "C" and run_name_override is None:
+        default_name = f"variant_C_lam_{lambda_edge:g}_seed_{seed}"
+    run_name = run_name_override if run_name_override is not None else default_name
+
     ckpt_dir = (
         Path(tr_cfg["checkpoint_dir"]) / f"fast_dev_run_{variant}"
         if use_dev
-        else Path(tr_cfg["checkpoint_dir"]) / f"variant_{variant}_seed_{seed}"
+        else Path(tr_cfg["checkpoint_dir"]) / run_name
     )
     last_ckpt = ckpt_dir / "last.pt"
     best_ckpt = ckpt_dir / "best.pt"
@@ -243,11 +267,11 @@ def train_diffusion(
         best_val_loss = float(ckpt["best_val_loss"])
         total_gpu_seconds = float(ckpt.get("gpu_seconds", 0.0))
         history = list(ckpt.get("history", []))
-        print(f"Reprise variante {variant} depuis {last_ckpt} à l'époque {start_epoch}")
+        print(f"Reprise {run_name} depuis {last_ckpt} à l'époque {start_epoch}")
 
     ema_decay = float(tr_cfg.get("ema_decay", 0.995))
     eval_sample_every = int(tr_cfg.get("eval_sample_every", 10))
-    ddim_steps_val = int(diff_cfg.get("ddim_steps_val", 25))
+    ddim_steps_val = min(int(diff_cfg.get("ddim_steps_val", 25)), 25)
     ckpt_interval_s = float(tr_cfg.get("checkpoint_every_minutes", 30)) * 60.0
     last_save_time = time.time()
 
@@ -276,7 +300,7 @@ def train_diffusion(
                 elapsed = time.time() - t0
                 save_checkpoint(
                     last_ckpt, unet, ema_unet, optimizer, scaler, epoch,
-                    best_val_loss, total_gpu_seconds + elapsed, history, variant,
+                    best_val_loss, total_gpu_seconds + elapsed, history, variant, lambda_edge,
                 )
                 last_save_time = time.time()
 
@@ -292,6 +316,7 @@ def train_diffusion(
 
         row = {
             "epoch": epoch + 1,
+            "train_loss": float(np.mean(train_losses)),
             "train_mse": float(np.mean(train_losses)),
             "val_mse": val_loss,
             "val_psnr_body_ddim": ddim_psnr,
@@ -305,35 +330,42 @@ def train_diffusion(
             if ddim_psnr is not None
             else ""
         )
+        lam_msg = f" | lambda={lambda_edge:g}" if variant == "C" else ""
         print(
-            f"[Variante {variant} | Seed {seed}] Époque {epoch + 1}/{epochs} | "
-            f"train_mse={row['train_mse']:.5f} | val_mse={val_loss:.5f}{ddim_msg} | "
-            f"temps_cumulé={total_gpu_seconds / 60:.1f} min"
+            f"[Variante {variant}{lam_msg} | Seed {seed}] Époque {epoch + 1}/{epochs} | "
+            f"train_loss={row['train_loss']:.5f} | val_mse={val_loss:.5f}{ddim_msg} | "
+            f"temps_cumulé={total_gpu_seconds / 60:.1f} min",
+            flush=True,
         )
 
         save_checkpoint(
             last_ckpt, unet, ema_unet, optimizer, scaler, epoch,
-            best_val_loss, total_gpu_seconds, history, variant,
+            best_val_loss, total_gpu_seconds, history, variant, lambda_edge,
         )
         if val_loss < best_val_loss:
             best_val_loss = val_loss
             save_checkpoint(
                 best_ckpt, unet, ema_unet, optimizer, scaler, epoch,
-                best_val_loss, total_gpu_seconds, history, variant,
+                best_val_loss, total_gpu_seconds, history, variant, lambda_edge,
             )
 
         ckpt_dir.mkdir(parents=True, exist_ok=True)
         with open(ckpt_dir / "history.json", "w", encoding="utf-8") as f:
             json.dump(history, f, indent=2)
 
+    return best_ckpt
+
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Entraîner DDPM conditionnel (A) ou résiduel (B).")
+    parser = argparse.ArgumentParser(description="Entraîner DDPM (A), résiduel (B) ou contours (C).")
     parser.add_argument("--config", default="configs/train_diffusion.yaml")
-    parser.add_argument("--variant", choices=["A", "B"], required=True)
+    parser.add_argument("--variant", choices=["A", "B", "C"], required=True)
     parser.add_argument("--cache-dir", default=None)
     parser.add_argument("--fast-dev-run", action="store_true")
     parser.add_argument("--seed", type=int, default=None)
+    parser.add_argument("--lambda-edge", type=float, default=None)
+    parser.add_argument("--epochs", type=int, default=None)
+    parser.add_argument("--run-name", default=None)
     args = parser.parse_args()
     train_diffusion(
         args.config,
@@ -341,6 +373,9 @@ def main() -> None:
         fast_dev_run=args.fast_dev_run,
         seed_override=args.seed,
         cache_dir_override=args.cache_dir,
+        lambda_edge_override=args.lambda_edge,
+        epochs_override=args.epochs,
+        run_name_override=args.run_name,
     )
 
 

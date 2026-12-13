@@ -21,9 +21,12 @@ model:
 diffusion:
   timesteps: 1000
   schedule: "cosine"           # "cosine" (préserve mieux les basses fréquences CT) ou "linear"
-  ddim_steps_val: 25           # Nombre de pas DDIM utilisé pendant le suivi léger en validation
+  ddim_steps_val: 50           # Nombre de pas DDIM retenu après l'étude Phase 2
   ddim_steps_study: [10, 25, 50, 100]
   ddim_eta: 0.0                # 0.0 = échantillonnage DDIM déterministe
+  lambda_edge: 0.2             # Pondération par défaut de la perte Sobel (variante C)
+  lambda_ablation_grid: [0.05, 0.2, 0.5]
+  ablation_epochs: 15
 
 training:
   epochs: 50

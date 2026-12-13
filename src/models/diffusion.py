@@ -1,4 +1,4 @@
-"""Modèles de diffusion conditionnelle (A) et résiduelle (B) avec échantillonnage DDIM.
+"""Modèles de diffusion conditionnelle (A), résiduelle (B) et résiduelle + contours (C).
 
 Formulation mathématique (dans l'intervalle normalisé [-1, 1]) :
 - Conversion : x_0 = 2 * x_clean - 1,  y = 2 * y_noisy - 1.
@@ -12,6 +12,9 @@ Formulation mathématique (dans l'intervalle normalisé [-1, 1]) :
     r_t = sqrt(alpha_bar_t) * r_0 + sqrt(1 - alpha_bar_t) * eps.
     Réseau eps_theta([r_t, y], t) -> perte MSE(eps, eps_theta).
     Reconstruction : x_0_hat = clamp(y + r_0_hat, -1, 1).
+- Variante (C) B + contrainte de préservation des contours (Sobel) :
+    L_C = L_B + lambda * E[ alpha_bar_t * || |grad_Sobel(x_0_hat)| - |grad_Sobel(x_0)| ||_1 ].
+    (Pondération par alpha_bar_t pour stabiliser les gradients aux grands pas t.)
 - Échantillonnage DDIM (Song et al. 2021) sur S << T pas :
     permet de réduire le coût d'inférence d'un facteur 10 à 100 avec les mêmes poids.
 """
@@ -55,23 +58,57 @@ def make_beta_schedule(
     raise ValueError(f"Calendrier inconnu: {schedule}")
 
 
+class SobelEdgeLoss(nn.Module):
+    """Perte L1 différentiable sur la norme des gradients de Sobel."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        kx = torch.tensor([[-1.0, 0.0, 1.0], [-2.0, 0.0, 2.0], [-1.0, 0.0, 1.0]], dtype=torch.float32) / 8.0
+        ky = torch.tensor([[-1.0, -2.0, -1.0], [0.0, 0.0, 0.0], [1.0, 2.0, 1.0]], dtype=torch.float32) / 8.0
+        self.register_buffer("kernel_x", kx.view(1, 1, 3, 3))
+        self.register_buffer("kernel_y", ky.view(1, 1, 3, 3))
+
+    def gradient_magnitude(self, img: torch.Tensor) -> torch.Tensor:
+        img_f = img.float()
+        kx = self.kernel_x.to(device=img_f.device, dtype=img_f.dtype)
+        ky = self.kernel_y.to(device=img_f.device, dtype=img_f.dtype)
+        gx = F.conv2d(img_f, kx, padding=1)
+        gy = F.conv2d(img_f, ky, padding=1)
+        return torch.sqrt(gx * gx + gy * gy + 1e-8)
+
+    def forward(
+        self,
+        pred_01: torch.Tensor,
+        target_01: torch.Tensor,
+        sample_weights: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        diff = torch.abs(self.gradient_magnitude(pred_01) - self.gradient_magnitude(target_01))
+        per_sample = diff.mean(dim=(1, 2, 3))
+        if sample_weights is not None:
+            per_sample = per_sample * sample_weights.float()
+        return per_sample.mean()
+
+
 class ConditionalDiffusion(nn.Module):
-    """Encapsule l'entraînement (A ou B) et l'échantillonnage DDIM autour d'un SharedUNet."""
+    """Encapsule l'entraînement (A, B ou C) et l'échantillonnage DDIM autour d'un SharedUNet."""
 
     def __init__(
         self,
         unet: nn.Module,
-        variant: Literal["A", "B"] = "A",
+        variant: Literal["A", "B", "C"] = "A",
         timesteps: int = 1000,
         schedule: Literal["cosine", "linear"] = "cosine",
+        lambda_edge: float = 0.0,
     ) -> None:
         super().__init__()
-        if variant not in ("A", "B"):
-            raise ValueError(f"variant doit être 'A' ou 'B', reçu {variant}")
+        if variant not in ("A", "B", "C"):
+            raise ValueError(f"variant doit être 'A', 'B' ou 'C', reçu {variant}")
         self.unet = unet
         self.variant = variant
         self.timesteps = int(timesteps)
         self.schedule = schedule
+        self.lambda_edge = float(lambda_edge)
+        self.sobel_loss = SobelEdgeLoss() if variant == "C" else None
 
         betas = make_beta_schedule(self.timesteps, schedule=schedule)
         alphas = 1.0 - betas
@@ -103,6 +140,7 @@ class ConditionalDiffusion(nn.Module):
             x0_hat = torch.clamp(target0_hat, -1.0, 1.0)
             target0_clamped = x0_hat
         else:
+            # Variantes B et C : formulation résiduelle r0 = x0 - y
             x0_hat = torch.clamp(y_m11 + target0_hat, -1.0, 1.0)
             target0_clamped = x0_hat - y_m11
         return target0_clamped, x0_hat
@@ -112,11 +150,7 @@ class ConditionalDiffusion(nn.Module):
         noisy_01: torch.Tensor,
         clean_01: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Calcule la perte MSE sur le bruit epsilon (variante A ou B).
-
-        Retourne (loss, x0_hat_01) pour compatibilité directe avec les contraintes
-        additionnelles (ex. gradients de Sobel en Phase 3).
-        """
+        """Calcule la perte (MSE sur epsilon + terme Sobel pondéré pour C)."""
         y = to_diffusion_range(noisy_01)
         x0 = to_diffusion_range(clean_01)
         target0 = x0 if self.variant == "A" else (x0 - y)
@@ -131,16 +165,24 @@ class ConditionalDiffusion(nn.Module):
 
         model_in = torch.cat([state_t, y], dim=1)
         eps_pred = self.unet(model_in, t)
-        loss = F.mse_loss(eps_pred, eps)
+        loss_mse = F.mse_loss(eps_pred, eps)
 
-        _, x0_hat = self.predict_x0_from_eps(state_t, y, t, eps_pred)
-        return loss, from_diffusion_range(x0_hat)
+        _, x0_hat_m11 = self.predict_x0_from_eps(state_t, y, t, eps_pred)
+        x0_hat_01 = from_diffusion_range(x0_hat_m11)
+
+        loss = loss_mse
+        if self.variant == "C" and self.sobel_loss is not None and self.lambda_edge > 0.0:
+            weights = self.alphas_cumprod.gather(0, t)
+            loss_edge = self.sobel_loss(x0_hat_01, clean_01, sample_weights=weights)
+            loss = loss_mse + self.lambda_edge * loss_edge
+
+        return loss, x0_hat_01
 
     @torch.no_grad()
     def ddim_sample(
         self,
         noisy_01: torch.Tensor,
-        num_steps: int = 25,
+        num_steps: int = 50,
         eta: float = 0.0,
         generator: torch.Generator | None = None,
     ) -> torch.Tensor:
@@ -149,7 +191,6 @@ class ConditionalDiffusion(nn.Module):
         b, _, h, w = y.shape
         device = y.device
 
-        # Sous-séquence uniforme de S pas dans [0, T-1], parcourue à rebours
         step_indices = torch.linspace(
             0, self.timesteps - 1, steps=num_steps, device=device
         ).round().long()
@@ -172,7 +213,6 @@ class ConditionalDiffusion(nn.Module):
             ab_t = self._extract(self.alphas_cumprod, t, state_t.shape)
             ab_prev = self._extract(self.alphas_cumprod, t_prev, state_t.shape)
 
-            # Recalcule eps effectif cohérent avec l'écrêtage de target0
             sqrt_omab_t = torch.sqrt(torch.clamp(1.0 - ab_t, min=1e-8))
             eps_eff = (state_t - torch.sqrt(ab_t) * target0_clamped) / sqrt_omab_t
 
