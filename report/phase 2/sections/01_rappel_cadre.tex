@@ -1,0 +1,15 @@
+\section{Rappel du cadre et objectifs de la Phase 2}
+\label{sec-p2-rappel}
+
+La Phase~1 du projet \textit{MedRestore Gen} a permis d'établir un pipeline expérimental reproductible sur 25~patients CT thoraciques issus de la collection en accès libre LIDC-IDRI~\cite{armato2011lidc,armato2015lidcdata,fedorov2021idc} (repli autorisé par le cahier des charges). Les patients sont strictement séparés en 17~cas d'entraînement, 3~cas de validation (\texttt{LIDC-IDRI-0003}, \texttt{0015} et \texttt{0024}) et 5~cas de test maintenus inaccessibles jusqu'à la Phase~3. Après fenêtrage fixe dans $[-1000, 1000]$~HU, normalisation dans $[0, 1]$ et rééchantillonnage en $256 \times 256$, deux niveaux de dégradation faible dose par bruit de Poisson dans le domaine des projections de Radon ($180$~angles, $\mu_{\text{scale}} = 0{,}02$) ont été calibrés et mis en cache~: une dose modérée ($I_0 = 3 \times 10^4$) et une dose basse ($I_0 = 5 \times 10^3$), prenant pour référence propre la rétroprojection filtrée (FBP) du sinogramme sans bruit.
+
+L'évaluation consolidée de la Phase~1, incluant le réglage du paramètre de lissage $h_{\text{factor}} = 2{,}0$ du filtre \textit{Non-Local Means} (NLM)~\cite{buades2005nlm} sur validation et un U-Net de régression directe~$L_1$ entraîné 50~époques complètes sur GPU Tesla~T4, a mis en évidence un compromis fondamental. Bien que le U-Net~$L_1$ obtienne d'excellents scores pixel à pixel ($41{,}48$~dB à dose modérée et $38{,}10$~dB à dose basse sur l'image entière), l'inspection visuelle révèle un lissage des fines ramifications vasculaires pulmonaires dû au caractère déterministe de la perte~$L_1$.
+
+L'objectif de la \textbf{Phase~2} est d'implémenter, d'entraîner depuis zéro et de comparer sur la validation les deux premières architectures génératives par diffusion prévues par l'énoncé~:
+\begin{enumerate}[leftmargin=0.8cm]
+    \item \textbf{Variante (A) :} un DDPM conditionnel standard~\cite{ho2020ddpm} prédisant le bruit~$\varepsilon$ à partir de l'état bruité $x_t$ concaténé à la coupe dégradée~$y$.
+    \item \textbf{Variante (B) :} une formulation résiduelle conditionnelle~\cite{saharia2023sr3} modélisant la correction $r_0 = x_0 - y$ afin d'ancrer la reconstruction autour de l'observation~$y$.
+    \item \textbf{Étude DDIM :} une analyse du compromis entre qualité de restauration et temps d'inférence via l'échantillonnage accéléré DDIM~\cite{song2021ddim} sur $\{10, 25, 50, 100\}$~pas.
+    \item \textbf{Point de contrôle :} une comparaison préliminaire face aux références non génératives (NLM réglé et U-Net~$L_1$) et la vérification de la règle de repli avant de passer à la contrainte de contours~(C) en Phase~3.
+\end{enumerate}
+Il convient de rappeler que ce travail demeure purement académique, sans aucune prétention diagnostique, et que le bruit évalué provient d'une simulation physique sur projections parallèles.

@@ -1,0 +1,17 @@
+\section{Suite du travail et conclusion}
+\label{sec-p2-suite}
+
+\subsection{Programme de la Phase 3 (travail à venir)}
+\label{subsec-p2-phase3}
+
+La Phase~3 constituera l'étape finale d'expérimentation et de synthèse~:
+\begin{itemize}[leftmargin=0.8cm]
+    \item \textbf{Variante (C) et mini-ablation de $\lambda$ :} ajout de la perte différentiable de préservation des gradients de Sobel sur $\hat{x}_0 = y + \hat{r}_0$ à partir de la formulation résiduelle~(B), avec sélection du facteur $\lambda$ sur une grille de 3 à 4~valeurs évaluées sur la validation uniquement.
+    \item \textbf{Déverrouillage unique et évaluation sur le jeu de test (5~patients) :} mise en cache des 5~patients de test et évaluation comparative finale de toutes les méthodes (Bruité, NLM réglé, U-Net~$L_1$, A, B et C) aux deux niveaux de dose. Les métriques incluront le PSNR, le SSIM, l'erreur de contours, le \textbf{taux de faux contours} mesuré par le détecteur de Canny (distinct de Sobel pour éviter toute fuite d'évaluation, seuils et tolérance $d$ fixés sur validation), les cartes de variance sur au moins 8~tirages de diffusion, la latence par coupe et les intervalles de confiance à 95\,\% par \textit{bootstrap} au niveau patient.
+    \item \textbf{Analyse qualitative et livrables finaux :} inspection des cartes d'erreur, présentation d'exemples réussis et de cas d'échec, rédaction de la fiche de données (\textit{data card}), du \texttt{README} final, de l'article scientifique et du support de soutenance.
+\end{itemize}
+
+\subsection{Conclusion}
+\label{subsec-p2-concl}
+
+La Phase~2 a rempli son objectif scientifique en démontrant, à architecture \texttt{SharedUNet} et budget GPU strictement identiques ($\approx 32{,}6$~minutes par modèle sur Tesla~T4), la supériorité nette de la diffusion résiduelle conditionnelle~(B) sur le DDPM conditionnel standard~(A), tant en qualité moyenne ($+11{,}11$~dB en dose modérée et $+8{,}61$~dB en dose basse sur le masque du corps) qu'en stabilité d'une coupe à l'autre. L'étude DDIM a permis de caractériser le compromis qualité/temps et de justifier le choix de $50$~pas ($2{,}64$~s par coupe), tout en maintenant la résolution $256 \times 256$ pour l'intégration de la contrainte de contours~(C) et l'évaluation finale sur le jeu de test indépendant en Phase~3.

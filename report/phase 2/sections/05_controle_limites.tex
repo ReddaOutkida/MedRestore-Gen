@@ -1,0 +1,22 @@
+\section{Point de contrôle, règle de repli et limites de la Phase 2}
+\label{sec-p2-controle}
+
+\subsection{Analyse du point de contrôle et décision sur la règle de repli}
+\label{subsec-p2-repli}
+
+Conformément au protocole prévu en fin de Phase~2, un contrôle automatique compare le PSNR moyen sur le masque du corps du DDPM conditionnel de référence~(A) à celui de l'image bruitée. Ce contrôle a déclenché une alerte~: le score moyen de~(A) s'établit à $23{,}48$~dB contre $27{,}10$~dB pour l'entrée bruitée.
+
+L'examen croisé de la figure~\ref{fig-p2-comp} et du tableau~\ref{tab-p2-slice} permet d'expliquer précisément l'origine de ce résultat. Sur la coupe centrale représentée sur la figure~\ref{fig-p2-comp}, DDPM~A produit une anatomie thoracique visuellement reconnaissable et débruitée. En revanche, son écart-type par coupe très élevé ($\pm 6{,}46$~dB sur l'image entière, $\pm 0{,}19$ en SSIM) révèle que, sur une partie des coupes périphériques ou moins contrastées, la génération complète depuis un bruit pur $x_T \sim \mathcal{N}(0, I)$ subit des dérives globales de luminance ou de contraste. Ce phénomène s'explique par le fait qu'en 50~époques ($4\,250$ itérations de gradient réparties sur $1\,000$ pas de diffusion) avec un apprentissage par patchs $128 \times 128$, le modèle~(A) n'acquiert pas une calibration uniforme de l'intensité absolue à l'échelle de la coupe entière $256 \times 256$.
+
+À l'inverse, au même budget exact et à la même résolution $256 \times 256$, la formulation résiduelle~\textbf{(B)} élimine complètement cette instabilité grâce à l'ancrage additif $\hat{x}_0 = y + \hat{r}_0$ et atteint un SSIM corps de $0{,}9598$ à dose modérée et $0{,}9095$ à dose basse. En conséquence, \textbf{il n'est pas pertinent de rétrograder l'ensemble du projet à une résolution de $64$~pixels}~: la résolution $256 \times 256$ (avec patchs $128 \times 128$) est maintenue pour la Phase~3, et l'instabilité de~(A) à budget fixe est documentée comme un résultat expérimental probant en faveur de la diffusion résiduelle~(B).
+
+\subsection{Limites actuelles à l'issue de la Phase 2}
+\label{subsec-p2-limites}
+
+Plusieurs limites méthodologiques doivent être soulignées à ce stade~:
+\begin{enumerate}[leftmargin=0.8cm]
+    \item \textbf{Absence de métriques de contours et d'hallucination :} les métriques de la Phase~2 se limitent encore au PSNR et au SSIM ; l'erreur de contours, le taux de faux contours (via un détecteur indépendant comme Canny) et la carte de variance sur $\ge 8$ tirages restent à mesurer en Phase~3.
+    \item \textbf{Écart entre SSIM global et SSIM sur le masque du corps pour DDPM~B :} à dose modérée, DDPM~B obtient un SSIM corps de $0{,}9598$ (très proche du U-Net~$L_1$ à $0{,}9679$) mais un SSIM global de $0{,}7754$. Cela indique la persistance de légères variations stochastiques dans l'air extérieur autour du patient, qu'il conviendra d'analyser sur des cartes d'erreur en Phase~3.
+    \item \textbf{Graine unique et petit jeu de validation :} les modèles A et B n'ont été entraînés qu'avec la graine~$42$ (autorisé par le protocole pour la diffusion) et évalués sur 3~patients de validation seulement ; le jeu de test de 5~patients demeure strictement non ouvert.
+    \item \textbf{Validité clinique :} aucune interprétation diagnostique ne peut être tirée de ces résultats obtenus sur bruit simulé par transformée de Radon.
+\end{enumerate}
