@@ -1,0 +1,5 @@
+dose,method,std_body_mean,var_body_mean
+low,DDPM B,0.009985,0.000119
+low,DDPM C,0.41123,0.172518
+moderate,DDPM B,0.00728,6.7e-05
+moderate,DDPM C,0.411322,0.172578

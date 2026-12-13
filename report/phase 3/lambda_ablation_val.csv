@@ -1,0 +1,4 @@
+lambda,psnr_body,ssim_body,false_contour_rate,contour_error_px,contour_f1,score_composite
+0.05,5.4979,0.0052,0.7052,3.6091,0.4523,0.1049
+0.2,5.4979,0.0052,0.7052,3.6091,0.4523,0.1049
+0.5,5.4979,0.0052,0.7052,3.6091,0.4523,0.1049

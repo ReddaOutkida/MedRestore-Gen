@@ -1,0 +1,23 @@
+{
+  "sigma": 1.2,
+  "low_threshold": 0.1,
+  "high_threshold": 0.25,
+  "tolerance_d": 2,
+  "val_calibration_logs": [
+    {
+      "low_threshold": 0.05,
+      "high_threshold": 0.15,
+      "edge_density_body": 0.1055
+    },
+    {
+      "low_threshold": 0.08,
+      "high_threshold": 0.2,
+      "edge_density_body": 0.0825
+    },
+    {
+      "low_threshold": 0.1,
+      "high_threshold": 0.25,
+      "edge_density_body": 0.0775
+    }
+  ]
+}
