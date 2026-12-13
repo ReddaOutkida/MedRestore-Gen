@@ -32,3 +32,25 @@ outputs/
 Thumbs.db
 .vscode/
 .idea/
+
+# Documents locaux conservés sur le PC uniquement (non suivis sur GitHub)
+DATA_CARD.md
+JOURNAL.md
+report.rar
+report/final/
+report/ieee/
+report/phase 1/main.tex
+report/phase 1/refs.bib
+report/phase 1/sections/
+report/phase 1/figures/emsi.png
+report/phase 2/rapport_phase2.pdf
+report/phase 2/rapport_phase2.tex
+report/phase 2/refs.bib
+report/phase 2/sections/
+*.pdf
+*.tex
+*.aux
+*.bbl
+*.blg
+*.log
+*.out

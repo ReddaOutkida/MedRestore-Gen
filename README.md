@@ -1,6 +1,6 @@
 # MedRestore Gen — Débruitage de coupes CT par diffusion résiduelle conditionnelle
 
-Projet universitaire (EMSI — Master 1 Intelligence Artificielle, module *IA générative visuelle*, Fiche 04).  
+Projet universitaire (EMSI — Intelligence Artificielle, module *IA générative visuelle*, Fiche 04).  
 Auteurs : **ETTAOUSSI Nouhaila** et **OUTKIDA Redda** — Encadrante : **Mme Oumayma OUEDRHIRI**.
 
 > **Avertissement clinique :** ce projet est strictement académique. Aucune prétention diagnostique n'est formulée. Une dégradation simulée par bruit de Poisson sur transformée de Radon **n'est pas** équivalente à une véritable acquisition clinique à faible dose.
@@ -10,7 +10,7 @@ Auteurs : **ETTAOUSSI Nouhaila** et **OUTKIDA Redda** — Encadrante : **Mme Oum
 ## 1. Données, repli autorisé et partition
 
 N'ayant pas accès à la collection principale *LDCT-and-Projection-Data* dans le délai du projet, nous utilisons le **repli autorisé par la Fiche 04** :
-- **Collection :** `LIDC-IDRI` (accès libre via NCI Imaging Data Commons, `idc-index 0.13.5`, DOI `10.7937/K9/TCIA.2015.LO9QL9SX`). Voir [DATA_CARD.md](DATA_CARD.md) pour la fiche de données complète.
+- **Collection :** `LIDC-IDRI` (accès libre via NCI Imaging Data Commons, `idc-index 0.13.5`, DOI `10.7937/K9/TCIA.2015.LO9QL9SX`).
 - **Sous-ensemble :** 25 patients (1 série CT originale par patient, `instanceCount >= 40`, ordre trié fixe, 4 409 coupes DICOM brutes = 2,32 Go), 30 à 40 coupes utiles par patient (`256×256`, patchs `128×128` en entraînement).
 - **Partition stricte par patient (figée avant génération des paires) :** `17 train / 3 val / 5 test` (`seed = 42`, [data/metadata/splits.csv](data/metadata/splits.csv)), protégée par [tests/test_splits.py](tests/test_splits.py). Le jeu de test (`200` coupes propres, `400` paires aux 2 doses) n'a été ouvert qu'à la Phase 3 pour l'évaluation finale.
 
@@ -69,11 +69,3 @@ pip install -r requirements.txt
 python -m pytest -v
 ```
 Tests unitaires actuels : `16 passed` (anti-fuite patient, shapes `SharedUNet`, pipeline Radon/Poisson, diffusion A/B/C dont test `float16` AMP, métriques Canny et bootstrap).
-
----
-
-## 5. Déclaration d'usage d'outils d'IA générative et de code repris
-
-Conformément aux consignes du cours :
-- **Code de départ :** squelette de requête `idc-index` issu de l'énoncé ; principes DDPM/DDIM inspirés de Ho et al. (2020) et Song et al. (2021).
-- **Assistance IA :** utilisation d'un assistant IA (Antigravity / Gemini) pour l'aide à la structuration modulaire du dépôt, l'écriture des tests unitaires, le débogage numérique (`float16` AMP), le guidage Kaggle et l'aide à la mise en forme LaTeX. L'ensemble du code, des expériences Kaggle, des résultats et du rapport a été exécuté, vérifié et relu par les deux membres du groupe (voir [JOURNAL.md](JOURNAL.md) pour la chronologie complète).
