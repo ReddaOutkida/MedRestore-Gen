@@ -74,7 +74,7 @@ class SobelEdgeLoss(nn.Module):
         ky = self.kernel_y.to(device=img_f.device, dtype=img_f.dtype)
         gx = F.conv2d(img_f, kx, padding=1)
         gy = F.conv2d(img_f, ky, padding=1)
-        return torch.sqrt(gx * gx + gy * gy + 1e-8)
+        return torch.sqrt(gx * gx + gy * gy + 1e-6)
 
     def forward(
         self,
@@ -165,16 +165,21 @@ class ConditionalDiffusion(nn.Module):
 
         model_in = torch.cat([state_t, y], dim=1)
         eps_pred = self.unet(model_in, t)
-        loss_mse = F.mse_loss(eps_pred, eps)
+        loss_mse = F.mse_loss(eps_pred.float(), eps.float())
 
-        _, x0_hat_m11 = self.predict_x0_from_eps(state_t, y, t, eps_pred)
-        x0_hat_01 = from_diffusion_range(x0_hat_m11)
+        # Calcul de x0_hat et perte Sobel en float32 pour éviter tout dépassement float16 (AMP)
+        with torch.amp.autocast(device_type=x0.device.type, enabled=False):
+            _, x0_hat_m11 = self.predict_x0_from_eps(state_t.float(), y.float(), t, eps_pred.float())
+            x0_hat_01 = from_diffusion_range(x0_hat_m11)
 
-        loss = loss_mse
-        if self.variant == "C" and self.sobel_loss is not None and self.lambda_edge > 0.0:
-            weights = self.alphas_cumprod.gather(0, t)
-            loss_edge = self.sobel_loss(x0_hat_01, clean_01, sample_weights=weights)
-            loss = loss_mse + self.lambda_edge * loss_edge
+            loss = loss_mse
+            if self.variant == "C" and self.sobel_loss is not None and self.lambda_edge > 0.0:
+                ab_t = self.alphas_cumprod.gather(0, t).float()
+                # Appliquer Sobel uniquement quand le signal domine suffisamment (alpha_bar >= 0.1)
+                # afin d'éviter la division instable par sqrt(alpha_bar) -> 0 près de t = T.
+                weights = torch.where(ab_t >= 0.1, ab_t, torch.zeros_like(ab_t))
+                loss_edge = self.sobel_loss(x0_hat_01, clean_01.float(), sample_weights=weights)
+                loss = loss_mse + self.lambda_edge * loss_edge
 
         return loss, x0_hat_01
 

@@ -30,6 +30,22 @@ def test_sobel_loss_and_variant_c_gradients() -> None:
     loss.backward()
 
 
+def test_variant_c_amp_float16_no_nan() -> None:
+    unet = SharedUNet(in_channels=2, out_channels=1, base_channels=8, channel_mults=(1, 2, 4, 4), num_res_blocks=1)
+    diff_c = ConditionalDiffusion(unet=unet, variant="C", timesteps=1000, schedule="cosine", lambda_edge=0.5)
+    noisy = torch.rand(8, 1, 128, 128)
+    clean = torch.rand(8, 1, 128, 128)
+    with torch.amp.autocast("cpu", dtype=torch.float16):
+        loss, _ = diff_c.training_loss(noisy, clean)
+    (loss * 65536.0).backward()
+    has_bad = any(
+        torch.isnan(p.grad).any().item() or torch.isinf(p.grad).any().item()
+        for p in unet.parameters()
+        if p.grad is not None
+    )
+    assert not has_bad
+
+
 def test_canny_metrics_and_bootstrap() -> None:
     clean = np.zeros((128, 128), dtype=np.float32)
     clean[24:104, 24:104] = 0.7
